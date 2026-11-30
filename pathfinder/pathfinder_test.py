@@ -679,7 +679,7 @@ from contextlib import contextmanager
 @contextmanager
 def temporary_readout_selection(rb, mapping, targets):
     """Enable initialized targets for diagnostics, restoring exact original masks."""
-    from pathfinder_control import configure_readout_links
+    from pathfinder_control import check_links, configure_readout_links
     nodes = [f"READOUT_BOARD_{rb.rb}.ETROC_DISABLE"]
     if "trig" in mapping["lpgbts"]:
         nodes.append(f"READOUT_BOARD_{rb.rb}.ETROC_DISABLE_SLAVE")
@@ -688,7 +688,15 @@ def temporary_readout_selection(rb, mapping, targets):
     saved = {node: integer(rb.kcu.read_node(node)) for node in nodes}
     try:
         configure_readout_links(rb, mapping, targets)
-        rb.rerun_bitslip()
+        # The shared bitslip realigns every channel, so it is rerun only when a selected link is not locked.
+        try:
+            already_locked = bool(targets) and all(item["all_locked"] for item in check_links(rb, mapping, list(targets)).values())
+        except Exception:
+            already_locked = False              # cannot tell: realign, as before
+        if already_locked:
+            print("[INFO] Selected links are already locked; bitslip not rerun.", flush=True)
+        else:
+            rb.rerun_bitslip()
         yield
     finally:
         errors = []
