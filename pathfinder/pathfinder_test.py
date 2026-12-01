@@ -458,12 +458,13 @@ def interactive_checks(kcu, rb, *, pathfinder_profile=False, mapping=None, chips
                 trig_dly = kcu.read_node(node)
                 trig_dly = int(trig_dly.value() if hasattr(trig_dly, "value") else trig_dly)
                 pixels = qinj_context["pixels"]
-                print(f"FPGA TRIG_DLY_SEL is {trig_dly} (not changed); scanning L1Adelay {start}..{stop}")
-                with temporary_readout_selection(rb, mapping, list(chips)):
-                    scan = scan_l1a_delay(rb, chips, mapping, scan_pixels=pixels, delays=range(start, stop + 1),
+                scan_chips = ask_scan_chips(chips)
+                print(f"FPGA TRIG_DLY_SEL is {trig_dly} (not changed); scanning L1Adelay {start}..{stop} on {', '.join(scan_chips)}")
+                with temporary_readout_selection(rb, mapping, list(scan_chips)):
+                    scan = scan_l1a_delay(rb, scan_chips, mapping, scan_pixels=pixels, delays=range(start, stop + 1),
                                           qinj_count=count, restore=default)
                     apply_l1a_table(chips, pixels, L1A_TABLE, default)   # back to the values in use before the scan
-                per_etroc = summarize_l1a_scan(scan, mapping, chips)
+                per_etroc = summarize_l1a_scan(scan, mapping, scan_chips)
                 table = {i: v["best"] for i, v in per_etroc.items() if v["best"] is not None}
                 print(f"\n{'ETROC':<8}{'peak':>6}  {'half-max window':<16}{'width':>6}{'L1Adelay':>10}{'headers':>9}{'trailers':>10}")
                 for identity, v in per_etroc.items():
@@ -482,7 +483,7 @@ def interactive_checks(kcu, rb, *, pathfinder_profile=False, mapping=None, chips
                 print(f"\n{'Daughter':<10}{'ETROCs':>7}{'with data':>11}{'peak data':>11}{'headers':>9}{'trailers':>10}")
                 for d, g in by_daughter.items():
                     print(f"{d:<10}{g['etrocs']:>7}{g['with_data']:>11}{g['peak']:>11}{g['headers']:>9}{g['trailers']:>10}")
-                missing = [i for i in chips if i not in table]
+                missing = [i for i in scan_chips if i not in table]
                 if missing:
                     print(f"[WARNING] No data from: {', '.join(missing)}; they are left out of the table.")
                     for i in missing:
@@ -490,12 +491,13 @@ def interactive_checks(kcu, rb, *, pathfinder_profile=False, mapping=None, chips
                         print(f"  {i}: {h} headers over the whole scan -> "
                               + ("packets arrive, but no data words (check QInj/pixel setup)" if h else "no packets at all (check L1A/FC delivery and link lock)"))
                 report = {"trig_dly_sel": trig_dly, "qinj_count": count, "range": [start, stop], "l1a_default": default,
-                          "table": table, "per_etroc": per_etroc, "scan": scan}
+                          "scanned": list(scan_chips), "table": table, "per_etroc": per_etroc, "scan": scan}
                 path = save_diagnostic(results_path("l1a_delay", output_dir), "l1a_delay", report)
                 print(f"Use at startup: --l1a-table {path}   (or --l1a-table latest). Built at TRIG_DLY_SEL={trig_dly}.")
                 if table and input("Apply this table to the scanned pixels now? [y/N]: ").strip().lower() in ("y", "yes"):
-                    L1A_TABLE.clear()
-                    L1A_TABLE.update(table)
+                    for identity in scan_chips:
+                        L1A_TABLE.pop(identity, None)       # scanned ETROCs get the new value (or the default if no data)
+                    L1A_TABLE.update(table)                 # ETROCs that were not scanned keep their entry
                     with temporary_readout_selection(rb, mapping, list(chips)):
                         apply_l1a_table(chips, pixels, L1A_TABLE, default)
                     print("Applied: " + ", ".join(f"{i}={v}" for i, v in L1A_TABLE.items()))
@@ -674,6 +676,19 @@ def interactive_checks(kcu, rb, *, pathfinder_profile=False, mapping=None, chips
 
 
 from contextlib import contextmanager
+
+
+def ask_scan_chips(chips):
+    """Ask which initialized ETROCs a delay scan should use (Enter = all). Returns {id: etroc}."""
+    raw = input("ETROC IDs to scan, e.g. D0H3 or D0H1, D0H3 (Enter = all initialized): ").strip()
+    if not raw:
+        return dict(chips)
+    names = list(dict.fromkeys(i.upper() for i in raw.replace(",", " ").split()))
+    unknown = [n for n in names if n not in chips]
+    if unknown:
+        raise ValueError(f"Not initialized in this run: {', '.join(unknown)} (initialized: {', '.join(chips)})")
+    print(f"Scanning only: {', '.join(names)}. The other ETROCs keep their L1Adelay and their receivers stay masked during the scan.")
+    return {n: chips[n] for n in names}
 
 
 @contextmanager
