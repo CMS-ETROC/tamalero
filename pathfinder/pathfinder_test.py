@@ -147,6 +147,8 @@ def build_parser():
                         help="Do not set or verify ETROC high power mode (Step 5.2); ETROCs keep their current power mode")
     parser.add_argument("--trigger-bits", type=int, choices=[0, 1, 2], default=1)
     parser.add_argument("--l1a-table", default=None, help="Per-ETROC L1Adelay table from menu 17: a JSON path or 'latest'; ETROCs not in it use --l1a-delay")
+    parser.add_argument("--empty-slot-bcid", type=int, default=500, metavar="N",
+                        help="ETROC emptySlotBCID used by the QInj stage and the delay scans (menus 15, 17). Default 500. 4095 is beyond the normal BCID range (0..3563), which disables the flashing trigger bit; cosmics runs do not write this register")
     parser.add_argument("--l1a-delay", type=int, default=501, help="ETROC pixel L1Adelay; distinct from FPGA trigger delay and FC input delay bits")
     parser.add_argument("--scan-selection", type=selection, help="Subset of initialized D/H to phase-scan; defaults to --selection")
     parser.add_argument("--phase-settings", type=json.loads, default={}, help='Explicit fixed phases, e.g. {"D3H1":4}; applied after initialization')
@@ -204,7 +206,7 @@ def show_run_plan(args):
         else:
             print("Cosmic run: the QInj stage is SKIPPED (no injection, QInjEn=0 on all pixels). All 256 pixels per chip get "
                   f"DAC = baseline + {args.offset} and self-trigger; acquisition runs {args.duration} s, new file every {args.chunk_seconds} s.")
-    print(f"Rate: {args.rate} Mbps; merged trigger bits: {args.trigger_bits}; pixel L1Adelay: {args.l1a_delay}")
+    print(f"Rate: {args.rate} Mbps; merged trigger bits: {args.trigger_bits}; pixel L1Adelay: {args.l1a_delay}; emptySlotBCID: {args.empty_slot_bcid}")
     print("Test stages run automatically; an interactive menu follows a hardware stage when --interactive is set.")
     print("On failure, the script stops. Partial hardware configuration may remain.", flush=True)
 
@@ -434,7 +436,8 @@ def interactive_checks(kcu, rb, *, pathfinder_profile=False, mapping=None, chips
                     raise ValueError("Invalid delay range, L1Adelay or pulse count")
                 with temporary_readout_selection(rb, mapping, list(chips)):
                     report = scan_trigger_delay(rb, chips, mapping, scan_pixels=qinj_context["pixels"],
-                                                delays=range(start, stop), l1a_delay=latency, qinj_count=count)
+                                                delays=range(start, stop), l1a_delay=latency, qinj_count=count,
+                                                empty_slot_bcid=qinj_context.get("empty_slot_bcid", 500))
                 save_diagnostic(results_path("trigger_delay", output_dir), "interactive_trigger_delay", report)
                 if L1A_TABLE:
                     with temporary_readout_selection(rb, mapping, list(chips)):
@@ -462,7 +465,8 @@ def interactive_checks(kcu, rb, *, pathfinder_profile=False, mapping=None, chips
                 print(f"FPGA TRIG_DLY_SEL is {trig_dly} (not changed); scanning L1Adelay {start}..{stop} on {', '.join(scan_chips)}")
                 with temporary_readout_selection(rb, mapping, list(scan_chips)):
                     scan = scan_l1a_delay(rb, scan_chips, mapping, scan_pixels=pixels, delays=range(start, stop + 1),
-                                          qinj_count=count, restore=default)
+                                          qinj_count=count, restore=default,
+                                          empty_slot_bcid=qinj_context.get("empty_slot_bcid", 500))
                     apply_l1a_table(chips, pixels, L1A_TABLE, default)   # back to the values in use before the scan
                 per_etroc = summarize_l1a_scan(scan, mapping, scan_chips)
                 table = {i: v["best"] for i, v in per_etroc.items() if v["best"] is not None}
@@ -1335,7 +1339,7 @@ def workflow_menu(state, args, failed=False):
     context = None
     if "interactive_acquire" in state:
         context = {"pixels": state["blnw_results"]["pixels"], "charge_fc": QINJ_LIVE.get("charge_fc", args.charge_fc),
-                   "offset": QINJ_LIVE.get("offset", args.offset), "qinj_count": args.qinj_count, "l1a_delay": args.l1a_delay,
+                   "offset": QINJ_LIVE.get("offset", args.offset), "qinj_count": args.qinj_count, "l1a_delay": args.l1a_delay, "empty_slot_bcid": args.empty_slot_bcid,
                    "acquire": state["interactive_acquire"], "set_offset": state.get("apply_threshold_offset"),
                    "set_charge": state.get("apply_qinj_charge")}
     print("Use r to retry the failed step; continuing requires a successful check." if failed else "Step complete. Debug now or continue.")
@@ -1479,6 +1483,8 @@ def main(args):
     if args.monitor_seconds < 1 or args.qinj_count < 1 or args.fifo_reads < 1:
         raise ValueError("monitor-seconds and qinj-count must be positive")
 
+    if not 0 <= args.empty_slot_bcid <= 4095:
+        raise ValueError("empty-slot-bcid must be in 0..4095")
     if not 0 <= args.trigger_delay <= 511 or not 0 <= args.l1a_delay <= 511:
         raise ValueError("trigger-delay and l1a-delay must be in 0..511")
     if not 1 <= args.charge_fc <= 32:
@@ -2533,7 +2539,7 @@ def main(args):
                 raise RuntimeError("Complete the E-link lock check (6) successfully before running charge injection")
 
             QINJ_COUNT_DEFAULT = args.qinj_count
-            EMPTY_SLOT_BCID = 500   # must be < 3563
+            EMPTY_SLOT_BCID = args.empty_slot_bcid   # --empty-slot-bcid (default 500); >= 3564 disables the flashing trigger bit
             CHARGE_FC_DEFAULT = args.charge_fc   # placeholder - confirm the injected charge (fC) used on this setup
 
 
@@ -2649,6 +2655,10 @@ def main(args):
 
                 for identity, etroc in chips.items():
                     etroc.wr_reg("emptySlotBCID", empty_slot_bcid)
+                    readback = etroc.rd_reg("emptySlotBCID")
+                    readback = int(readback.value() if hasattr(readback, "value") else readback)
+                    if readback != empty_slot_bcid:
+                        raise RuntimeError(f"{identity}: emptySlotBCID read back {readback}, wrote {empty_slot_bcid}")
 
                 trigger_cnt = 0
                 hit_counter = 0
@@ -2914,7 +2924,7 @@ def main(args):
                 interactive_checks(kcu, rb, pathfinder_profile=Path(MAPPING_PATH).name == "pathfinder_mapping.yaml",
                                        mapping=mapping, chips=chips, ids=ids,
                                        qinj_context={"pixels": blnw_results["pixels"], "charge_fc": QINJ_LIVE.get("charge_fc", args.charge_fc),
-                                                     "offset": QINJ_LIVE.get("offset", args.offset), "qinj_count": args.qinj_count, "l1a_delay": args.l1a_delay,
+                                                     "offset": QINJ_LIVE.get("offset", args.offset), "qinj_count": args.qinj_count, "l1a_delay": args.l1a_delay, "empty_slot_bcid": args.empty_slot_bcid,
                                                      "acquire": interactive_acquire, "set_offset": apply_threshold_offset,
                                                      "set_charge": apply_qinj_charge}, output_dir=args.scan_output, blnw_results=locals().get("blnw_results"))
         except Exception as exc:
