@@ -191,13 +191,19 @@ python3 pathfinder/pathfinder_test.py --stage qinj --blnw all --setup setup.yaml
 - Matching (`--blnw-match`): with `--setup` by **hybrid name**, so the baselines follow the chip when a hybrid is moved to another slot; a slot without a hybrid name in the setup file is matched by slot. Without `--setup` by slot, with a warning.
 - A saved result must cover the requested `--blnw` pixels: a `sample` (4 pixel) result cannot serve `--blnw all`; an `all` result can serve `sample` or `etroc` (only the requested pixels are used).
 - Chips without a usable result (`--blnw-missing`): `scan` (default) scans only those chips and saves them as a new scan; `stop` stops at Step 7.1; `slot` takes the newest result of the same slot (warning: may be another chip).
-- Step 7.1 prints where every chip comes from before anything is used:
+- Step 7.1 prints where every chip comes from before anything is used. Chips found by hybrid name in their own slot are summarized as one line per scan (consecutive slots joined, e.g. `D0H0..D3H3`); only the chips to look at get a row: moved, matched by slot, slot fallback, or missing (scanned now):
 
   ```
+  Source                                Age       Chips
+  scan 42 (20261213T101500Z)            3 h       22 chips: D0H0..D4H1, D5H0..D5H3
+  scan 37 (20261209T154210Z)            4 days    1 chip: D4H3
+
   Chip    Hybrid      Source                              Age       Note
-  D0H1    HYB-200     -> new scan                                   no completed result for hybrid HYB-200 covering 256 pixels
-  D0H2    HYB-087     scan 2 (20261214T023136Z)           3 h
-  D0H3    HYB-112     scan 2 (20261214T023136Z) D0H1      3 h       moved (was in D0H1)
+  D4H2    HYB-118     scan 42 (20261213T101500Z) D2H1     3 h       moved (was in D2H1)
+  D6H0    -           scan 42 (20261213T101500Z)          3 h       no hybrid name: matched by slot
+  D6H1    HYB-140     -> new scan                                   no completed result for hybrid HYB-140 covering 256 pixels
+
+  [SUCCESS] Loaded 25 chips from the database, scanning 1
   ```
 
 - The QInj JSON and the cosmics `run_info.json` record the source of every chip (`blnw_sources`), the setup and the run note.

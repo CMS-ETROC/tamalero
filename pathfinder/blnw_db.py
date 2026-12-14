@@ -377,3 +377,16 @@ def age_text(started_utc, now=None):
     if seconds < 2 * 86400:
         return f"{int(seconds // 3600)} h"
     return f"{int(seconds // 86400)} days"
+
+
+def slot_ranges(slots, order):
+    """'D0H0..D3H3, D5H1' for slots, joining runs that are consecutive in order (the mapping's slot list)."""
+    position = {slot: n for n, slot in enumerate(order)}
+    chosen = sorted(slots, key=lambda s: position.get(s, len(order)))
+    runs = []
+    for slot in chosen:
+        if runs and slot in position and position.get(runs[-1][-1]) == position[slot] - 1:
+            runs[-1].append(slot)
+        else:
+            runs.append([slot])
+    return ", ".join(run[0] if len(run) == 1 else f"{run[0]}..{run[-1]}" for run in runs)

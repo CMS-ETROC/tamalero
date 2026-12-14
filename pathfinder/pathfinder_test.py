@@ -2383,7 +2383,7 @@ def main(args):
                 raise RuntimeError("Selection is empty or initialization is incomplete")
             if not etroc_register_checks_done or not etroc_power_checks_done:
                 raise RuntimeError("Complete ETROC register and power configuration first")
-            from blnw_db import BlnwHistory, age_text, git_info, utc_text
+            from blnw_db import BlnwHistory, age_text, git_info, slot_ranges, utc_text
 
             # Per chip: load a saved result (database or pickle) or scan it now.
             loaded = {}          # slot -> {(row, col): (baseline, NW)}
@@ -2434,13 +2434,15 @@ def main(args):
                                     again["fallback"] = True
                                     found[i] = again
                     missing = [i for i in ids if "missing" in found[i]]
-                    print(f"\n{'Chip':<8}{'Hybrid':<12}{'Source':<36}{'Age':<10}Note")
+                    # Chips found by name in the same slot are summarized per scan; only the others get a row.
+                    plain = {}       # scan_id -> slots
+                    rows = []        # (slot, hybrid, source, age, note)
                     for i in ids:
                         f = found[i]
                         name = selected[i] or "-"
                         if "missing" in f:
                             action = {"scan": "-> new scan", "stop": "-> run stops"}.get(args.blnw_missing, "-> new scan")
-                            print(f"{i:<8}{name:<12}{action:<36}{'':<10}{f['missing']}")
+                            rows.append((i, name, action, "", f["missing"]))
                             continue
                         notes = []
                         if f["source_slot"] != i:
@@ -2449,19 +2451,32 @@ def main(args):
                             notes.append("slot fallback: may be another chip")
                         elif f["matched_by"] == "slot" and BLNW_MATCH == "name":
                             notes.append("no hybrid name: matched by slot")
-                        source = f"scan {f['scan_id']} ({f['tag']})" + (f" {f['source_slot']}" if f["source_slot"] != i else "")
-                        print(f"{i:<8}{name:<12}{source:<36}{age_text(f['started_utc']):<10}{'; '.join(notes)}")
+                        if notes:
+                            source = f"scan {f['scan_id']} ({f['tag']})" + (f" {f['source_slot']}" if f["source_slot"] != i else "")
+                            rows.append((i, name, source, age_text(f["started_utc"]), "; ".join(notes)))
+                        else:
+                            plain.setdefault(f["scan_id"], []).append(i)
                         loaded[i] = f["values"]
                         blnw_sources[i] = {k: f.get(k) for k in ("scan_id", "tag", "started_utc", "source_slot", "hybrid", "matched_by")}
                         if f.get("fallback"):
                             blnw_sources[i]["matched_by"] = "slot fallback"
                         newest_loaded = max(newest_loaded or f["started_utc"], f["started_utc"])
+                    if plain:
+                        print(f"\n{'Source':<38}{'Age':<10}Chips")
+                        for scan_id, slots in sorted(plain.items(), key=lambda item: found[item[1][0]]["started_utc"], reverse=True):
+                            f = found[slots[0]]
+                            print(f"{'scan ' + str(scan_id) + ' (' + f['tag'] + ')':<38}{age_text(f['started_utc']):<10}"
+                                  f"{len(slots)} chip{'s' if len(slots) > 1 else ''}: {slot_ranges(slots, list(mapping['etrocs']))}")
+                    if rows:
+                        print(f"\n{'Chip':<8}{'Hybrid':<12}{'Source':<36}{'Age':<10}Note")
+                        for row in rows:
+                            print(f"{row[0]:<8}{row[1]:<12}{row[2]:<36}{row[3]:<10}{row[4]}")
                     print()
                     if missing and args.blnw_missing == "stop":
                         raise RuntimeError(f"No usable BL/NW result in {BLNW_DB_PATH} for {missing} (--blnw-missing stop)")
                     to_scan = missing
-                    if loaded:
-                        show_status(f"Loaded BL/NW from the database for {list(loaded)}", "success")
+                    show_status(f"Loaded {len(loaded)} chip{'s' if len(loaded) != 1 else ''} from the database"
+                                + (f", scanning {len(missing)}" if missing else ""), "success" if loaded else "warning")
 
                 baseline_dict = {identity: {} for identity in ids}
                 nw_dict = {identity: {} for identity in ids}
