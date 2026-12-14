@@ -193,8 +193,18 @@ def load_setup(path, mapping):
 class BlnwHistory:
     """The BL/NW history database. Use as a context manager or call close()."""
 
-    def __init__(self, path):
+    def __init__(self, path, read_only=False):
+        """read_only: open an existing file without writing to it (no schema setup), e.g. for plotting."""
         self.path = Path(path).expanduser()
+        if read_only:
+            self.conn = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)
+            self.conn.row_factory = sqlite3.Row
+            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+            if version != SCHEMA_VERSION:
+                self.conn.close()
+                raise RuntimeError(f"{self.path}: schema version {version}, this code knows {SCHEMA_VERSION}"
+                                   + (" (not a BL/NW history file?)" if version == 0 else ""))
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.path))
         self.conn.row_factory = sqlite3.Row

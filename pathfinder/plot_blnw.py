@@ -44,7 +44,7 @@ def from_database(db_path, ref):
     from blnw_db import BlnwHistory
     if not db_path.exists():
         sys.exit(f"No BL/NW database at {db_path}")
-    with BlnwHistory(db_path) as history:
+    with BlnwHistory(db_path, read_only=True) as history:
         if ref == "latest":
             newest = history.list_scans(limit=1)
             if not newest:
@@ -97,7 +97,7 @@ def print_scans(db_path, limit):
     from blnw_db import BlnwHistory
     if not db_path.exists():
         sys.exit(f"No BL/NW database at {db_path}")
-    with BlnwHistory(db_path) as history:
+    with BlnwHistory(db_path, read_only=True) as history:
         scans = history.list_scans(limit=limit)
         notes = {row["scan_id"]: row["note"] for row in history.conn.execute("SELECT scan_id, note FROM scans")}
     print(f"{db_path}  (newest {limit})")

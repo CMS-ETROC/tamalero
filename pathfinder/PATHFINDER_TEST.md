@@ -277,6 +277,7 @@ python3 pathfinder/plot_blnw.py 42 --show               # the paging viewer inst
 - Interrupted and failed scans are plotted too (what was measured); the title says `INTERRUPTED` / `FAILED`. `--blnw-load` never uses them.
 - Histograms only for `all` / `etroc` scans, as in the viewer. With `--chips` the file names get the slots (`..._D0H1-D0H2_D0_maps.png`).
 - The footer of every page gives the database, scan, status, mode, start time and note.
+- The database is opened read-only: the script never writes to it, so it is safe to run while the DAQ is scanning, and on a copy or a read-only file.
 
 ## 6. Interactive menu
 
