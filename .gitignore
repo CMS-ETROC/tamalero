@@ -34,3 +34,4 @@ ETROC_output
 !address_table/d140783/*
 settings.py
 .Xil/
+*.sqlite

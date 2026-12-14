@@ -110,14 +110,27 @@ def build_parser():
     parser.add_argument("--board-config", default="default")
     parser.add_argument("--monitor-seconds", type=int, default=3)
     parser.add_argument("--duration", type=int, default=43200, metavar="SECONDS", help="cosmics stage: acquisition time in seconds (default: 43200 = 12 h)")
-    parser.add_argument("--note", default="", help="cosmics stage: free-text note (HV, temperature, setup...) stored in run_info.json")
+    parser.add_argument("--note", default="", help="Run note (free text). Stored with a new BL/NW scan (after the note of --setup) and in the cosmics run_info.json. "
+                                                    "HV and temperature belong in the --setup file")
     parser.add_argument("--read-interval", type=float, default=0.1, metavar="SECONDS", help="cosmics stage: pause after each FIFO read (default: 0.1); too short can cause uhal UDP errors, too long can overflow the FIFO")
     parser.add_argument("--chunk-seconds", type=int, default=300, metavar="SECONDS", help="cosmics stage: start a new data file every N seconds (default: 300)")
     parser.add_argument("--inject-count", type=int, default=0, metavar="N", help="cosmics stage: also send N single charge-injection pulses within --duration, charge --charge-fc (default: 0 = none; times are saved in injections.csv)")
     parser.add_argument("--inject-mode", choices=["random", "pattern"], default="random", help="cosmics stage with --inject-count: 'random' = random times on the 4 corner pixels of every ETROC (default); 'pattern' = evenly spaced pulses, each with a different pixel pattern (CMS, ETL, ETROC, FNAL, SMU, cross, X, diamond, ring, smiley)")
     parser.add_argument("--blnw", "--pixels", dest="pixels", choices=["sample", "all", "etroc"], default="sample", help="BL/NW coverage: sample=4 pixels/chip; all=256 pixels/chip; etroc=the 64 pixels that spell ETROC, all other pixels stay off (default: sample)")
     parser.add_argument("--no-save", action="store_true", help="Do not save BL/NW pickle results")
-    parser.add_argument("--blnw-load", metavar="PKL|latest", default=None, help="Skip the BL/NW scan and load saved results (a .pkl path, or latest = newest valid file in the results folder)")
+    parser.add_argument("--blnw-load", metavar="latest|N|TAG|PKL", default=None,
+                        help="Load saved BL/NW instead of scanning: latest = newest completed result per chip in the BL/NW database; "
+                             "N or TAG (e.g. 42 or 20261213T153000Z) = that scan; a .pkl path = a pickle file (transition). "
+                             "Chips without data are handled by --blnw-missing")
+    parser.add_argument("--blnw-db", type=Path, default=None, metavar="SQLITE",
+                        help="BL/NW history database (default: pathfinder/results/blnw/baseline_history.sqlite). New scans are written to it; --blnw-load reads it")
+    parser.add_argument("--setup", type=Path, default=None, metavar="YAML",
+                        help="Setup file: board name per daughter card, hybrid name and HV per hybrid, temperature and note. Stored with every BL/NW scan")
+    parser.add_argument("--blnw-match", choices=["name", "slot"], default=None,
+                        help="--blnw-load: find a chip's saved BL/NW by its hybrid name from --setup (default with --setup) or by slot such as D0H1 (default without --setup)")
+    parser.add_argument("--blnw-missing", choices=["scan", "stop", "slot"], default="scan",
+                        help="--blnw-load, chips with no saved result: scan = scan only those chips (default); stop = stop at Step 7.1; "
+                             "slot = use the newest result of the same slot (may be another chip)")
     plot_options = parser.add_mutually_exclusive_group()
     plot_options.add_argument("--plot", "--plots", dest="no_plots", action="store_false", help="Include BL/NW plotting in the workflow")
     plot_options.add_argument("--no-plots", "--no-plot", dest="no_plots", action="store_true", help="Skip workflow plots (default); interactive menu 14 remains available")
@@ -183,6 +196,10 @@ def show_run_plan(args):
     print(f"Trigger combination: {args.trigger_logic.upper()}")
     print(f"KCU: {args.ip}; readout board: {args.rb_id}")
     print(f"BL/NW pixels: {args.pixels}; save BL/NW: {not args.no_save}; show BL/NW plots: {not args.no_plots}")
+    print(f"BL/NW history: {args.blnw_db or 'pathfinder/results/blnw/baseline_history.sqlite'}; "
+          + (f"load {args.blnw_load} (match by {args.blnw_match or ('name' if args.setup else 'slot')}, chips without data: {args.blnw_missing})"
+             if args.blnw_load else "no --blnw-load: scan every selected chip"))
+    print(f"Setup file: {args.setup or 'none'}" + (f"; run note: {args.note}" if args.note else ""))
     if args.stage == "preview":
         print("Offline preview only. No hardware initialization will run.")
     elif args.stage == "motherboard":
@@ -1648,6 +1665,29 @@ def main(args):
         raise ValueError("--inject-count is only used with --stage cosmics (the qinj stage has --qinj-count)")
     if args.inject_mode == "pattern" and not args.inject_count:
         raise ValueError("--inject-mode pattern needs --inject-count N")
+    # Paths on the command line are relative to where the script was started (Step 0 changes the directory).
+    import pathlib      # main() imports Path again in Step 0, so the name Path is not usable before that
+    for name in ("blnw_db", "setup"):
+        if getattr(args, name) is not None:
+            setattr(args, name, pathlib.Path(getattr(args, name)).expanduser().resolve())
+    if args.setup is not None and not args.setup.is_file():
+        raise FileNotFoundError(f"--setup file not found: {args.setup}")
+    args.blnw_load_kind = None
+    if args.blnw_load:
+        ref = args.blnw_load.strip()
+        if ref == "latest":
+            args.blnw_load_kind = "latest"
+        elif ref.isdigit() or re.fullmatch(r"\d{8}T\d{6}Z", ref):
+            args.blnw_load_kind = "scan"
+        elif ref.endswith(".pkl"):
+            pkl = pathlib.Path(ref).expanduser().resolve()
+            if not pkl.is_file():
+                raise FileNotFoundError(f"--blnw-load pickle not found: {pkl}")
+            args.blnw_load, args.blnw_load_kind = str(pkl), "pkl"
+        else:
+            raise ValueError("--blnw-load must be latest, a scan number (42), a scan tag (20261213T153000Z) or a .pkl path")
+    if args.blnw_match == "name" and args.setup is None:
+        raise ValueError("--blnw-match name needs --setup (the hybrid names come from the setup file)")
 
     # Notebook code cell 2
     announce('0. Repository setup', 'Set repository paths and locate drivers.', 'Repository and driver paths must match this test installation.')
@@ -1736,6 +1776,29 @@ def main(args):
         bus = cfg["i2c"]
         print(f"{identity}: I2C={bus['lpgbt']}/M{bus['channel']}/"
               f"0x{bus['address']:02X}, elinks={build_elinks(mapping, identity)}")
+
+    # Setup file: board / hybrid names and HV per slot, temperature and note (stored with every BL/NW scan).
+    SETUP, SETUP_SLOTS = None, {}
+    if args.setup is not None:
+        from blnw_db import load_setup
+        SETUP = load_setup(args.setup, mapping)
+        SETUP_SLOTS = SETUP["slots"]
+        print(f"Setup file: {SETUP['path']}"
+              + (f"; temperature {SETUP['temperature_c']} C" if SETUP["temperature_c"] is not None else "")
+              + (f"; note: {SETUP['note']}" if SETUP["note"] else ""))
+        for identity in ids:
+            slot = SETUP_SLOTS.get(identity, {})
+            print(f"  {identity}: board={slot.get('board') or '-'}, hybrid={slot.get('hybrid') or '-'}, "
+                  f"HV={slot['hv_v'] if slot.get('hv_v') is not None else '-'} V")
+        unnamed = [i for i in ids if not SETUP_SLOTS.get(i, {}).get("hybrid")]
+        if unnamed:
+            show_status(f"No hybrid name in the setup file for {unnamed}: their BL/NW history is matched by slot", "warning")
+    BLNW_MATCH = args.blnw_match or ("name" if SETUP is not None else "slot")
+    RUN_NOTE = "; ".join(text for text in ((SETUP or {}).get("note"), args.note) if text)
+    # Written into the QInj and cosmics records, next to the BL/NW sources.
+    RUN_RECORD = {"note": RUN_NOTE, "setup_file": (SETUP or {}).get("path"),
+                  "temperature_c": (SETUP or {}).get("temperature_c"),
+                  "setup": {i: SETUP_SLOTS[i] for i in ids if i in SETUP_SLOTS}}
 
     if args.scan_selection and not set(expand_selection(mapping, args.scan_selection)).issubset(ids):
         raise ValueError("scan-selection must be a subset of --selection")
@@ -2245,14 +2308,23 @@ def main(args):
             if args.stage == "cosmics" and args.pixels != "all":
                 print("[INFO] cosmics stage: BL/NW coverage forced to all (256 pixels per chip)")
             BLNW_SAVE_RESULTS = not args.no_save
-            BLNW_OUTPUT_DIR = TAMALERO_ROOT / "pathfinder" / "results" / "blnw" 
+            BLNW_DB_PATH = args.blnw_db or TAMALERO_ROOT / "pathfinder" / "results" / "blnw" / "baseline_history.sqlite"
+            BLNW_OUTPUT_DIR = BLNW_DB_PATH.parent      # the pickle backup goes next to the database
 
             def show_blnw_mode():
                 print(f"Current BL/NW mode: {BLNW_SCAN_MODE}")
-                if args.blnw_load:
-                    print(f"Load saved results: {args.blnw_load} (scan skipped; saved mode must cover --blnw {BLNW_SCAN_MODE})")
+                print(f"BL/NW history database: {BLNW_DB_PATH}")
+                if args.blnw_load_kind == "pkl":
+                    print(f"Load saved results: {args.blnw_load} (pickle; scan skipped; saved mode must cover --blnw {BLNW_SCAN_MODE})")
+                elif args.blnw_load_kind:
+                    what = "newest completed result per chip" if args.blnw_load_kind == "latest" else f"scan {args.blnw_load}"
+                    print(f"Load from the database: {what}; match by {BLNW_MATCH}; chips without data: {args.blnw_missing}")
+                    if BLNW_MATCH == "slot" and not args.setup:
+                        show_status("No --setup: BL/NW history is matched by slot (D0H1 ...); "
+                                    "after moving hybrids this can load another chip's baselines", "warning")
                 else:
-                    print(f"Save results: {BLNW_SAVE_RESULTS}; output folder: {BLNW_OUTPUT_DIR}")
+                    print("No --blnw-load: every selected chip is scanned")
+                print(f"Save new scans: {BLNW_SAVE_RESULTS} (database, and a pickle backup in {BLNW_OUTPUT_DIR})")
 
             show_blnw_mode()
 
@@ -2273,7 +2345,7 @@ def main(args):
         break
     while True:
         try:
-            announce('7.1. BL/NW scan', 'Scan selected pixels using the original notebook sequence.', 'Follow the progress bar and failure summary; saved results use BLNW_OUTPUT_DIR.')
+            announce('7.1. BL/NW scan', 'Load saved BL/NW per chip (--blnw-load) or scan; new scans are written to the BL/NW database.', 'Check the source table and the progress bar; chips without saved data are scanned.')
             import pickle
             import io
             from contextlib import redirect_stdout
@@ -2296,56 +2368,86 @@ def main(args):
                 raise RuntimeError("Selection is empty or initialization is incomplete")
             if not etroc_register_checks_done or not etroc_power_checks_done:
                 raise RuntimeError("Complete ETROC register and power configuration first")
-            if args.blnw_load:
-                def blnw_load_error(data):
-                    if not isinstance(data, dict) or "baseline" not in data or "pixels" not in data:
-                        return "not a BL/NW result file"
-                    if not data.get("completed"):
-                        return "scan was not completed"
-                    if any(p not in data["pixels"] for p in scan_pixels):
-                        return f"saved mode '{data.get('scan_mode')}' does not cover requested '{BLNW_SCAN_MODE}'"
-                    missing = [i for i in ids if i not in data.get("chip_name", [])]
-                    if missing:
-                        return f"no data for {missing}"
-                    for i in ids:
-                        if any((p not in data["baseline"].get(i, {})) for p in scan_pixels):
-                            return f"{i}: baseline missing for some pixels"
-                    return None
+            from blnw_db import BlnwHistory, age_text, git_info, utc_text
 
-                if args.blnw_load == "latest":
-                    candidates = sorted(BLNW_OUTPUT_DIR.glob("blnw_*.pkl"), key=lambda p: p.stat().st_mtime, reverse=True)
-                else:
-                    candidates = [Path(args.blnw_load)]
-                blnw_results = None
-                for candidate in candidates:
-                    try:
-                        with open(candidate, "rb") as handle:
-                            data = pickle.load(handle)
-                        error = blnw_load_error(data)
-                    except Exception as exc:
-                        error = f"{type(exc).__name__}: {exc}"
-                    if error is None:
-                        blnw_results, loaded_path = data, candidate
-                        break
-                    print(f"Skip {candidate.name}: {error}")
-                if blnw_results is None:
-                    raise RuntimeError(f"No usable saved BL/NW result for {list(ids)} ({args.blnw_load})")
-                # A larger saved scan (all) can serve a smaller request (sample); use only the requested pixels.
-                blnw_results["pixels"] = list(scan_pixels)
-                blnw_results["scan_mode"] = BLNW_SCAN_MODE
-                failure_count = sum(1 for i in ids for p in scan_pixels if blnw_results["baseline"][i].get(p) is None)
-                show_status(f"Loaded BL/NW results: {loaded_path.resolve()}", "success")
-                show_status(f"mode={BLNW_SCAN_MODE}, {len(scan_pixels)} pixels/chip, "
-                            f"{failure_count} failed (skipped at thresholds)", "warning" if failure_count else "success")
-                blnw_scan_passed = True
-            else:
-                blnw_save_enabled = BLNW_SAVE_RESULTS
-                blnw_output_path = None
-                if blnw_save_enabled:
-                    BLNW_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-                    blnw_output_path = BLNW_OUTPUT_DIR / (
-                        "blnw_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".pkl"
-                    )
+            # Per chip: load a saved result (database or pickle) or scan it now.
+            loaded = {}          # slot -> {(row, col): (baseline, NW)}
+            blnw_sources = {}    # slot -> where its BL/NW comes from (stored with the QInj / cosmics results)
+            to_scan = list(ids)
+            newest_loaded = None
+            history = None
+            try:
+                if args.blnw_load_kind == "pkl":
+                    def blnw_load_error(data):
+                        if not isinstance(data, dict) or "baseline" not in data or "pixels" not in data:
+                            return "not a BL/NW result file"
+                        if not data.get("completed"):
+                            return "scan was not completed"
+                        if any(p not in data["pixels"] for p in scan_pixels):
+                            return f"saved mode '{data.get('scan_mode')}' does not cover requested '{BLNW_SCAN_MODE}'"
+                        missing = [i for i in ids if i not in data.get("chip_name", [])]
+                        if missing:
+                            return f"no data for {missing}"
+                        for i in ids:
+                            if any((p not in data["baseline"].get(i, {})) for p in scan_pixels):
+                                return f"{i}: baseline missing for some pixels"
+                        return None
+
+                    loaded_path = Path(args.blnw_load)
+                    with open(loaded_path, "rb") as handle:
+                        data = pickle.load(handle)
+                    error = blnw_load_error(data)
+                    if error is not None:
+                        raise RuntimeError(f"Cannot use {loaded_path.name}: {error}")
+                    for i in ids:
+                        loaded[i] = {p: (data["baseline"][i].get(p), data["NW"][i].get(p)) for p in scan_pixels}
+                        blnw_sources[i] = {"pickle": str(loaded_path.resolve())}
+                    newest_loaded = data.get("started_at")
+                    to_scan = []
+                    show_status(f"Loaded BL/NW results: {loaded_path.resolve()}", "success")
+                elif args.blnw_load_kind:
+                    history = BlnwHistory(BLNW_DB_PATH)
+                    scan_ref = None if args.blnw_load_kind == "latest" else args.blnw_load
+                    selected = {i: SETUP_SLOTS.get(i, {}).get("hybrid") for i in ids}
+                    found = history.find(selected, scan_pixels, match=BLNW_MATCH, scan_ref=scan_ref)
+                    if args.blnw_missing == "slot":
+                        # hybrids matched by name but not found: try the latest result of their slot
+                        retry = {i: None for i in ids if "missing" in found[i] and BLNW_MATCH == "name" and selected[i] is not None}
+                        if retry:
+                            for i, again in history.find(retry, scan_pixels, match="slot", scan_ref=scan_ref).items():
+                                if "missing" not in again:
+                                    again["fallback"] = True
+                                    found[i] = again
+                    missing = [i for i in ids if "missing" in found[i]]
+                    print(f"\n{'Chip':<8}{'Hybrid':<12}{'Source':<36}{'Age':<10}Note")
+                    for i in ids:
+                        f = found[i]
+                        name = selected[i] or "-"
+                        if "missing" in f:
+                            action = {"scan": "-> new scan", "stop": "-> run stops"}.get(args.blnw_missing, "-> new scan")
+                            print(f"{i:<8}{name:<12}{action:<36}{'':<10}{f['missing']}")
+                            continue
+                        notes = []
+                        if f["source_slot"] != i:
+                            notes.append(f"moved (was in {f['source_slot']})")
+                        if f.get("fallback"):
+                            notes.append("slot fallback: may be another chip")
+                        elif f["matched_by"] == "slot" and BLNW_MATCH == "name":
+                            notes.append("no hybrid name: matched by slot")
+                        source = f"scan {f['scan_id']} ({f['tag']})" + (f" {f['source_slot']}" if f["source_slot"] != i else "")
+                        print(f"{i:<8}{name:<12}{source:<36}{age_text(f['started_utc']):<10}{'; '.join(notes)}")
+                        loaded[i] = f["values"]
+                        blnw_sources[i] = {k: f.get(k) for k in ("scan_id", "tag", "started_utc", "source_slot", "hybrid", "matched_by")}
+                        if f.get("fallback"):
+                            blnw_sources[i]["matched_by"] = "slot fallback"
+                        newest_loaded = max(newest_loaded or f["started_utc"], f["started_utc"])
+                    print()
+                    if missing and args.blnw_missing == "stop":
+                        raise RuntimeError(f"No usable BL/NW result in {BLNW_DB_PATH} for {missing} (--blnw-missing stop)")
+                    to_scan = missing
+                    if loaded:
+                        show_status(f"Loaded BL/NW from the database for {list(loaded)}", "success")
+
                 baseline_dict = {identity: {} for identity in ids}
                 nw_dict = {identity: {} for identity in ids}
                 failed_pixels = {identity: [] for identity in ids}
@@ -2356,80 +2458,149 @@ def main(args):
                     "failed_pixels": failed_pixels,
                     "records": [],
                     "scan_mode": BLNW_SCAN_MODE,
-                    "pixels": scan_pixels,
+                    "pixels": list(scan_pixels),
                     "mapping_path": str(MAPPING_PATH),
-                    "started_at": datetime.now().isoformat(),
+                    "started_at": newest_loaded,
                     "completed": False,
+                    "sources": blnw_sources,
                 }
+                for identity, values in loaded.items():
+                    for pixel in scan_pixels:
+                        baseline, noise_width = values[pixel]
+                        baseline_dict[identity][pixel] = baseline
+                        nw_dict[identity][pixel] = noise_width      # NW 0 is a result; only a failed pixel is None
+                        if baseline is None:
+                            failed_pixels[identity].append(pixel)
 
-
-                def save_blnw_results():
-                    if not blnw_save_enabled:
-                        return
-                    temporary_path = blnw_output_path.with_suffix(".tmp")
-                    with temporary_path.open("wb") as handle:
-                        pickle.dump(blnw_results, handle)
-                    temporary_path.replace(blnw_output_path)
-
-
-                save_blnw_results()
-                print(f"Scanning {len(scan_pixels)} pixels per ETROC on {len(chips)} ETROCs")
-                if blnw_save_enabled:
-                    print(f"Results: {blnw_output_path.resolve()}")
-                else:
-                    print("Local saving is disabled; results remain in blnw_results")
-
-                scan_failure_count = 0
-                try:
-                    for identity, etroc in chips.items():
-                        progress = tqdm(total=len(scan_pixels), desc=f"BL/NW scan: {identity}",
-                                        unit="pixel", leave=True)
-                        try:
-                            for row, col in scan_pixels:
-                                record = {"chip": identity, "row": row, "col": col,
-                                          "baseline": None, "noise_width": None, "error": None}
-                                driver_output = io.StringIO()
-                                progress.set_postfix(row=row, col=col,
-                                                     failed=len(failed_pixels[identity]), refresh=False)
-                                try:
-                                    # Retain unsolicited driver output in the result, not in the cell output.
-                                    with redirect_stdout(driver_output):
-                                        baseline, noise_width = etroc.auto_threshold_scan(
-                                            row=row, col=col, broadcast=False,
-                                            offset=1023, use=False, verbose=False,
-                                        )
-                                    if baseline is None or noise_width is None:
-                                        raise RuntimeError("Scan returned an incomplete result")
-                                    record.update(baseline=baseline, noise_width=noise_width)
-                                except Exception as exc:
-                                    record["error"] = str(exc)
-                                    failed_pixels[identity].append((row, col))
-                                    scan_failure_count += 1
-                                record["driver_output"] = driver_output.getvalue()
-                                record["timestamp"] = datetime.now().isoformat()
-                                baseline_dict[identity][(row, col)] = record["baseline"]
-                                nw_dict[identity][(row, col)] = record["noise_width"]
-                                blnw_results["records"].append(record)
-                                save_blnw_results()
-                                progress.set_postfix(failed=len(failed_pixels[identity]), refresh=False)
-                                progress.update(1)
-                        finally:
-                            progress.close()
+                if not to_scan:
                     blnw_results["completed"] = True
-                finally:
-                    blnw_results["last_saved_at"] = datetime.now().isoformat()
-                    save_blnw_results()
+                    failure_count = sum(len(failed_pixels[i]) for i in ids)
+                    show_status(f"mode={BLNW_SCAN_MODE}, {len(scan_pixels)} pixels/chip, "
+                                f"{failure_count} failed (skipped at thresholds)", "warning" if failure_count else "success")
+                    blnw_scan_passed = True
+                else:
+                    blnw_save_enabled = BLNW_SAVE_RESULTS
+                    blnw_output_path = None
+                    scan_id = scan_tag = None
+                    if blnw_save_enabled:
+                        BLNW_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+                        blnw_output_path = BLNW_OUTPUT_DIR / (
+                            "blnw_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".pkl"
+                        )
+                        if history is None:
+                            history = BlnwHistory(BLNW_DB_PATH)
+                        chip_info = {}
+                        for identity in to_scan:
+                            bus = mapping["etrocs"][identity]["i2c"]
+                            try:
+                                state = int(chips[identity].rd_reg("controllerState"))
+                            except Exception:
+                                state = None
+                            chip_info[identity] = dict(SETUP_SLOTS.get(identity, {}),
+                                                       i2c_route=f"{bus['lpgbt']}/M{bus['channel']}/0x{bus['address']:02X}",
+                                                       elinks=build_elinks(mapping, identity), controller_state=state)
+                        scan_id, scan_tag = history.start_scan(
+                            chip_info, scan_mode=BLNW_SCAN_MODE, n_pixels_per_chip=len(scan_pixels),
+                            system=mapping.get("system", "pathfinder"), mapping_file=str(MAPPING_PATH),
+                            rate_mbps=args.rate, power_mode="unchanged" if args.skip_high_power else "high",
+                            kcu_ip=args.ip, rb_id=args.rb_id, temperature_c=(SETUP or {}).get("temperature_c"),
+                            note=RUN_NOTE or None, setup_file=(SETUP or {}).get("path"), setup_text=(SETUP or {}).get("text"),
+                            **git_info(TAMALERO_ROOT))
+                        blnw_results["scan_id"], blnw_results["scan_tag"] = scan_id, scan_tag
+                    for identity in to_scan:
+                        blnw_sources[identity] = ({"scan_id": scan_id, "tag": scan_tag, "source_slot": identity,
+                                                   "hybrid": SETUP_SLOTS.get(identity, {}).get("hybrid"), "matched_by": "new scan"}
+                                                  if scan_id is not None else {"new scan": "not saved (--no-save)"})
+                    blnw_results["started_at"] = datetime.now().isoformat()
 
-                failure_count = sum(len(pixels) for pixels in failed_pixels.values())
-                show_status(f"BL/NW scan finished: {len(blnw_results['records'])} pixels, "
-                            f"{failure_count} failed", "error" if failure_count else "success")
-                for identity in ids:
-                    count = len(failed_pixels[identity])
-                    show_status(f"{identity}: {len(scan_pixels) - count}/{len(scan_pixels)} pixels passed",
-                                "warning" if count else "success")
-                if failure_count:
-                    raise RuntimeError(f"{failure_count} pixels failed; inspect failed_pixels and blnw_results")
-                blnw_scan_passed = True
+                    def save_blnw_results():
+                        if not blnw_save_enabled:
+                            return
+                        temporary_path = blnw_output_path.with_suffix(".tmp")
+                        with temporary_path.open("wb") as handle:
+                            pickle.dump(blnw_results, handle)
+                        temporary_path.replace(blnw_output_path)
+
+                    save_blnw_results()
+                    print(f"Scanning {len(scan_pixels)} pixels per ETROC on {len(to_scan)} ETROCs: {to_scan}")
+                    if blnw_save_enabled:
+                        print(f"Database: {BLNW_DB_PATH}: scan {scan_id} ({scan_tag})")
+                        print(f"Pickle backup: {blnw_output_path.resolve()}")
+                    else:
+                        print("Local saving is disabled (--no-save); results remain in blnw_results")
+
+                    scan_failure_count = 0
+                    scan_status, scan_error = "failed", None
+                    try:
+                        for identity in to_scan:
+                            etroc = chips[identity]
+                            progress = tqdm(total=len(scan_pixels), desc=f"BL/NW scan: {identity}",
+                                            unit="pixel", leave=True)
+                            try:
+                                for row, col in scan_pixels:
+                                    record = {"chip": identity, "row": row, "col": col,
+                                              "baseline": None, "noise_width": None, "error": None}
+                                    driver_output = io.StringIO()
+                                    progress.set_postfix(row=row, col=col,
+                                                         failed=len(failed_pixels[identity]), refresh=False)
+                                    try:
+                                        # Retain unsolicited driver output in the result, not in the cell output.
+                                        with redirect_stdout(driver_output):
+                                            baseline, noise_width = etroc.auto_threshold_scan(
+                                                row=row, col=col, broadcast=False,
+                                                offset=1023, use=False, verbose=False,
+                                            )
+                                        if baseline is None or noise_width is None:
+                                            raise RuntimeError("Scan returned an incomplete result")
+                                        record.update(baseline=baseline, noise_width=noise_width)
+                                    except Exception as exc:
+                                        record["error"] = str(exc)
+                                        failed_pixels[identity].append((row, col))
+                                        scan_failure_count += 1
+                                    record["driver_output"] = driver_output.getvalue()
+                                    record["timestamp"] = datetime.now().isoformat()
+                                    baseline_dict[identity][(row, col)] = record["baseline"]
+                                    nw_dict[identity][(row, col)] = record["noise_width"]
+                                    blnw_results["records"].append(record)
+                                    if scan_id is not None:
+                                        history.add_pixel(scan_id, identity, row, col, record["baseline"],
+                                                          record["noise_width"], record["error"], utc_text())
+                                    save_blnw_results()
+                                    progress.set_postfix(failed=len(failed_pixels[identity]), refresh=False)
+                                    progress.update(1)
+                            finally:
+                                progress.close()
+                        blnw_results["completed"] = True
+                        scan_status = "completed"
+                    except KeyboardInterrupt:
+                        scan_status, scan_error = "interrupted", "stopped by user (Ctrl+C)"
+                        raise
+                    except Exception as exc:
+                        scan_error = f"{type(exc).__name__}: {exc}"
+                        raise
+                    finally:
+                        blnw_results["last_saved_at"] = datetime.now().isoformat()
+                        save_blnw_results()
+                        if scan_id is not None:
+                            try:
+                                history.finish_scan(scan_id, scan_status, scan_error)
+                                print(f"Database: scan {scan_id} ({scan_tag}) {scan_status}")
+                            except Exception as exc:
+                                print(f"[WARNING] Could not finish scan {scan_id} in the database: {exc}")
+
+                    failure_count = sum(len(failed_pixels[i]) for i in to_scan)
+                    show_status(f"BL/NW scan finished: {len(blnw_results['records'])} pixels, "
+                                f"{failure_count} failed", "error" if failure_count else "success")
+                    for identity in to_scan:
+                        count = len(failed_pixels[identity])
+                        show_status(f"{identity}: {len(scan_pixels) - count}/{len(scan_pixels)} pixels passed",
+                                    "warning" if count else "success")
+                    if failure_count:
+                        raise RuntimeError(f"{failure_count} pixels failed; inspect failed_pixels and blnw_results")
+                    blnw_scan_passed = True
+            finally:
+                if history is not None:
+                    history.close()
 
             # Notebook code cell 32
         except Exception as exc:
@@ -2951,6 +3122,7 @@ def main(args):
                                                    max_iterations=reads, print_records=records)
                 result["settings"] = {"charge_fc": charge, "qinj_count": count, "fifo_reads": reads,
                                       "offset": QINJ_LIVE.get("offset", THRESHOLD_OFFSET)}
+                result.update(RUN_RECORD, blnw_sources=blnw_results.get("sources"))
                 return result
 
 
@@ -3013,11 +3185,11 @@ def main(args):
                 announce("11. Data Acquisition", "Use current prepared settings.", "Errors return to debugging; retry resends an injection burst and resets FIFO.")
             if args.stage == "cosmics":
                 cosmic_dir = results_path("cosmics", args.scan_output) / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-                cosmic_info = {"stage": "cosmics", "note": args.note, "etrocs": list(chips), "trigger_etrocs": list(trigger_ids),
+                cosmic_info = {"stage": "cosmics", **RUN_RECORD, "etrocs": list(chips), "trigger_etrocs": list(trigger_ids),
                                "trigger_logic": args.trigger_logic, "trigger_bits": args.trigger_bits,
                                "trigger_delay": args.trigger_delay, "l1a_delay": args.l1a_delay, "l1a_table": dict(L1A_TABLE),
                                "threshold_offset": QINJ_LIVE.get("offset", THRESHOLD_OFFSET), "rate_mbps": args.rate,
-                               "pixels": "all", "blnw_load": args.blnw_load}
+                               "pixels": "all", "blnw_load": args.blnw_load, "blnw_sources": blnw_results.get("sources")}
                 inject_labels, inject_prepare = None, None
                 if args.inject_count:
                     cosmic_info["injection"] = {"count": args.inject_count, "charge_fc": args.charge_fc, "mode": args.inject_mode,
@@ -3040,6 +3212,7 @@ def main(args):
             else:
                 qinj_results = run_charge_injection_test(chips, qinj_count=QINJ_COUNT_DEFAULT,
                                                         max_iterations=args.fifo_reads, print_records=args.print_records)
+                qinj_results.update(RUN_RECORD, blnw_sources=blnw_results.get("sources"))
                 save_diagnostic(results_path("qinj", args.scan_output), "qinj", qinj_results)
 
             # Uncomment once you're done running charge injection on this selection,
