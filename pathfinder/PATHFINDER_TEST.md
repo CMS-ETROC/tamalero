@@ -103,7 +103,7 @@ Each stage runs all earlier ones first.
 | `--blnw` / `--pixels` | `sample` | BL/NW coverage: `sample` = 4 pixels/chip (corners), `all` = 256 pixels/chip, `etroc` = the 64 pixels that spell ETROC (rows 1–14); all other pixels get no baseline and stay off. `cosmics` always uses `all`. |
 | `--blnw-load` | off | Skip the BL/NW scan and load saved results: a `.pkl` path or `latest` (section 5). |
 | `--no-save` | off | Do not save the BL/NW pickle. |
-| `--plot` (`--plots`) / `--no-plots` (`--no-plot`) | no plots | Show BL/NW figures in the workflow. Menu 14 always works. |
+| `--plot` (`--plots`) / `--no-plots` (`--no-plot`) | no plots | Show the BL/NW viewer (section 5.1) in the workflow (Step 7.2). Menu 14 always works. |
 | `--offset` | `50` | Threshold DAC = baseline + offset. |
 | `--qinj` / `--charge-fc` | `15` | Injected charge in fC (1..32). |
 | `--qinj-cnt` / `--qinj-count` | `1` | Injection pulses per burst. |
@@ -142,7 +142,7 @@ BL/NW results are saved to `pathfinder/results/blnw/blnw_<timestamp>.pkl`.
 | 6.1 | Link diagnostics | Read settings, masks, controllerState and lock status. | Check optical link, rate/merge, ENABLE/INVERT/TERM and masks before scanning phase. |
 | 7 | BL/NW scan settings | Apply pixel coverage and BL/NW save options. | sample scans 4 pixels per chip; all scans 256 pixels per chip. |
 | 7.1 | BL/NW scan | Scan selected pixels using the original notebook sequence. | Follow the progress bar and failure summary; saved results use BLNW_OUTPUT_DIR. |
-| 7.2 | BL/NW figures | Display maps and applicable histograms unless --no-plots is set. | A plot window may block execution; close it to continue. |
+| 7.2 | BL/NW figures | With `--plot`: open the BL/NW viewer (one window, one page per daughter card; section 5.1). | The script waits until the window is closed (q). |
 | 8 | Pixel thresholds | Apply baseline-derived DAC thresholds and activate scanned pixels. | Threshold configuration must complete before acquisition. |
 | 9 | Self-trigger configuration | Apply the selected trigger mask, combination logic and delay. | Inspect mask, lock and FC diagnostic output. |
 | 10 | QInj preparation | Enable injection on calibrated pixels. | No automatic trigger/FC delay tuning is performed. |
@@ -179,6 +179,21 @@ python3 pathfinder/pathfinder_test.py --stage qinj --blnw all --blnw-load latest
 - Step 7.2 / menu 14 plots the loaded data; nothing new is saved.
 - Baselines drift with temperature and supply. Rescan after changing the ETROC power supply, slot or conditions.
 
+### 5.1. BL/NW viewer (Step 7.2 / menu 14)
+
+One window for all selected ETROCs. Each page is one daughter card: 2 rows x 4 columns, baseline on top, noise width below, columns H0..H3 in fixed order (a hybrid that is not selected shows `not selected`). With the Eliminator mapping (one hybrid per daughter card) the columns are the selected ETROCs, four per page.
+
+| Key | Action |
+|---|---|
+| ← / → | previous / next daughter card |
+| m | 2D maps |
+| h | 1D histograms (only for `--blnw all` / `etroc`; `sample` has 4 pixels only) |
+| Tab | switch maps / histograms |
+| n | pixel numbers on the maps on/off (on by default) |
+| q / Esc | close the window; the script continues |
+
+Every baseline map has its own colour scale (baselines differ between chips); noise width uses 0..15. Histograms: baseline 0..1024 in 128 bins of 8 DAC codes, noise width 0..15 in bins of 1. The window uses the mplhep CMS style (default matplotlib style if mplhep is missing). Only the pixels in use are shown (e.g. the 4 corners when a full scan is loaded with `--blnw sample`); failed pixels are white and are not counted in the histograms. Nothing is saved. Over SSH without a display the viewer prints a warning and the run continues.
+
 ## 6. Interactive menu
 
 `READ ONLY` = no hardware change; `WRITE HARDWARE` = changes registers/settings.
@@ -199,7 +214,7 @@ python3 pathfinder/pathfinder_test.py --stage qinj --blnw all --blnw-load latest
 | 11 | Set Link Rate | WRITE HARDWARE | Set FPGA, lpGBT receiver and ETROC link rate (320/640), then rerun bitslip. EPRX tracking mode is not changed here. Trigger delay may need to be found again. | Prompts for the link rate: 320 or 640. |
 | 12 | Scan EPRX Phase Select | WRITE HARDWARE | Stop acquisition first. Scan selected D/H; restore phases, group modes and readout masks. Shared bitslip may realign other channels. | Prompts for ETROC IDs, e.g. `D3H1, D3H2` (Enter = all initialized). A selection JSON such as `{"3":[1]}` is still accepted. |
 | 13 | Apply EPRX Phase Select | WRITE HARDWARE | Apply explicit phases to selected D/H and retain fixed group mode; restore readout masks afterwards. | Prompts for phases as JSON, e.g. `{"D3H1":4}` (phase 0..14). |
-| 14 | Plot BL/NW Results | READ ONLY | Plot current in-memory maps; full scans also show histograms. Close plot windows to return. | Needs BL/NW results in memory. |
+| 14 | Plot BL/NW Results | READ ONLY | Open the BL/NW viewer on the results in memory (section 5.1). Close the window (q) to return. | Needs BL/NW results in memory. |
 | 15 | Scan Trigger Delay | WRITE HARDWARE | Requires prepared QInj. Scan FPGA delay with fixed pixel L1Adelay; restore FPGA delay and readout masks. |  |
 | 16 | Set Trigger Delay | WRITE HARDWARE | Set and verify FPGA TRIG_DLY_SEL; pixel L1Adelay is unchanged. | Prompts for the FPGA delay (0..511). |
 | 17 | Scan L1A Delay | WRITE HARDWARE | Requires prepared QInj. Like Scan Trigger Delay, but the FPGA `TRIG_DLY_SEL` stays unchanged and the pixel `L1Adelay` is scanned. One line per value (headers / data / trailers), then per ETROC the peak, the half-max window with its width, and the chosen `L1Adelay` (window centre). Previous values are restored afterwards. | Prompts for start/stop `L1Adelay` (default 491..511, inclusive) and whether to apply the table now. Uses `--qinj-cnt`. Saves `pathfinder/results/l1a_delay/l1a_delay_<time>.json`; see section 7.1. |
