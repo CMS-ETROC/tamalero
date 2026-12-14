@@ -35,3 +35,4 @@ ETROC_output
 settings.py
 .Xil/
 *.sqlite
+pathfinder/results/cosmics/last_run_number

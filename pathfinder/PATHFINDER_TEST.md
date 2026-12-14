@@ -241,7 +241,42 @@ One window for all selected ETROCs. Each page is one daughter card: 2 rows x 4 c
 | n | pixel numbers on the maps on/off (on by default) |
 | q / Esc | close the window; the script continues |
 
-With `--setup`, the page title shows the board name (`D0 (DC-07)`) and every panel the hybrid name (`HYB-112`) instead of the slot; a slot without a hybrid name in the setup file keeps its slot (`D0H3`). On an Eliminator page, where every hybrid is on its own card, the panels show board and hybrid (`EL-1 HYB-301`). Without `--setup` only the slots are shown. Every baseline map has its own colour scale (baselines differ between chips); noise width uses 0..15. Histograms: baseline 0..1024 in 128 bins of 8 DAC codes, noise width 0..15 in bins of 1. The window uses the mplhep CMS style (default matplotlib style if mplhep is missing). Only the pixels in use are shown (e.g. the 4 corners when a full scan is loaded with `--blnw sample`); failed pixels are white and are not counted in the histograms. Nothing is saved. Over SSH without a display the viewer prints a warning and the run continues.
+With `--setup`, the page title shows the board name (`D0 (DC-07)`) and every panel the hybrid name (`HYB-112`) instead of the slot; a slot without a hybrid name in the setup file keeps its slot (`D0H3`). On an Eliminator page, where every hybrid is on its own card, the panels show board and hybrid (`EL-1 HYB-301`). Without `--setup` only the slots are shown. Every baseline map has its own colour scale (baselines differ between chips); noise width uses 0..15. Histograms: baseline 0..1024 in 128 bins of 8 DAC codes, noise width 0..15 in bins of 1. The window uses the mplhep CMS style (default matplotlib style if mplhep is missing). Only the pixels in use are shown (e.g. the 4 corners when a full scan is loaded with `--blnw sample`); failed pixels are white and are not counted in the histograms. Nothing is saved (use `plot_blnw.py`, section 5.3). Over SSH without a display the viewer prints a warning and the run continues.
+
+### 5.3. BL/NW plots outside the DAQ (`plot_blnw.py`)
+
+The same pages as the viewer, from the history database or a pickle backup, saved as files. No hardware and no `--setup` needed: board and hybrid names are stored with every scan.
+
+```bash
+python3 pathfinder/plot_blnw.py --list                  # newest 20 scans (--list N for more)
+python3 pathfinder/plot_blnw.py                         # the newest scan
+python3 pathfinder/plot_blnw.py 42                      # scan 42, or its tag 20261213T101500Z
+python3 pathfinder/plot_blnw.py 42 --chips D0H1,D0H2    # only these slots
+python3 pathfinder/plot_blnw.py results/blnw/blnw_20261213_101500_123456.pkl
+python3 pathfinder/plot_blnw.py 42 --format pdf         # one PDF with all pages
+python3 pathfinder/plot_blnw.py 42 --show               # the paging viewer instead of files
+```
+
+```
+ scan  tag               status       mode    note                     chips
+   42  20261213T101500Z  completed    all     dark box closed          D0H1=HYB-112 D0H2=HYB-087 D0H3=HYB-120
+   41  20261213T094012Z  interrupted  all                              D0H1=HYB-112 D0H2=HYB-087 D0H3=HYB-120
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `SOURCE` | `latest` | `latest` (newest scan), a scan number, a time tag, or a `.pkl` file |
+| `--db` | `pathfinder/results/blnw/baseline_history.sqlite` | BL/NW history database |
+| `-o DIR` | `plots/` next to the database | Output folder |
+| `--format` | `png` | `png`: one file per page and view, `blnw_scan_0042_<tag>_D0_maps.png`, `..._D0_hists.png`; `pdf`: one file `blnw_scan_0042_<tag>.pdf` (maps pages, then histogram pages) |
+| `--no-numbers` | numbers on | No pixel numbers on the maps |
+| `--dpi` | 150 | PNG resolution |
+| `--mapping` | stored with the scan | Mapping YAML for the page layout (Pathfinder or Eliminator) |
+| `--show` | off | Open the viewer (needs a display) instead of saving |
+
+- Interrupted and failed scans are plotted too (what was measured); the title says `INTERRUPTED` / `FAILED`. `--blnw-load` never uses them.
+- Histograms only for `all` / `etroc` scans, as in the viewer. With `--chips` the file names get the slots (`..._D0H1-D0H2_D0_maps.png`).
+- The footer of every page gives the database, scan, status, mode, start time and note.
 
 ## 6. Interactive menu
 
