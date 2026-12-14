@@ -153,7 +153,7 @@ def build_parser():
     parser.add_argument("--scan-selection", type=selection, help="Subset of initialized D/H to phase-scan; defaults to --selection")
     parser.add_argument("--phase-settings", type=json.loads, default={}, help='Explicit fixed phases, e.g. {"D3H1":4}; applied after initialization')
     parser.add_argument("--scan-output", type=Path, default=None)
-    parser.add_argument("--print-records", action="store_true", help="Print full header/data/trailer records grouped by E-link")
+    parser.add_argument("--print-records", action="store_true", help="qinj stage: print full header/data/trailer records grouped by E-link instead of the per-E-link count table (menu 22 asks separately)")
     parser.add_argument("--fifo-reads", type=int, default=3, help="qinj stage: FIFO read passes after one QInj burst; does not send extra injections")
     parser.add_argument("--wrap", action="store_true", help="Let long output lines wrap in the terminal (default: lines are cut at the window edge)")
     parser.add_argument("--step", action="store_true", help="Pause for debugging after each completed hardware step; retry failed steps in the same session")
@@ -566,7 +566,7 @@ def interactive_checks(kcu, rb, *, pathfinder_profile=False, mapping=None, chips
                 charge, offset = qinj_context["charge_fc"], qinj_context["offset"]   # change them with menu 21
                 print(f"QInj charge={charge} fC, threshold offset={offset}, pulses={count} (current values; change with menu 21)")
                 reads = int(input("FIFO read passes [3]: ").strip() or "3")
-                records = input("Print complete records by E-link? [y/N]: ").strip().lower() in ("y", "yes")
+                records = (choice == "22")      # 22 follows --print-records; 19 (FC scan) always prints statistics only
                 if count < 1 or reads < 1:
                     raise ValueError("Pulse count and read passes must be positive")
                 def acquire():
@@ -2798,8 +2798,10 @@ def main(args):
                 if not all(result["all_locked"] for result in current.values()):
                     raise RuntimeError("Selected links are not locked; use compare/phase diagnostics before QInj")
                 enable_qinj_pixels(chips, blnw_results, charge_fc=charge)
+                with_records = bool(records and args.print_records)
                 result = run_charge_injection_test(chips, qinj_count=count,
-                                                   max_iterations=reads, print_records=records)
+                                                   max_iterations=reads, print_records=with_records,
+                                                   show_per_elink=not with_records)   # records or the count table, not both
                 result["settings"] = {"charge_fc": charge, "qinj_count": count, "fifo_reads": reads,
                                       "offset": QINJ_LIVE.get("offset", THRESHOLD_OFFSET)}
                 return result
@@ -2890,7 +2892,8 @@ def main(args):
                             print(f"[WARNING] Could not turn QInjEn off on the corner pixels: {exc}", flush=True)
             else:
                 qinj_results = run_charge_injection_test(chips, qinj_count=QINJ_COUNT_DEFAULT,
-                                                        max_iterations=args.fifo_reads, print_records=args.print_records)
+                                                        max_iterations=args.fifo_reads, print_records=args.print_records,
+                                                        show_per_elink=not args.print_records)   # records or the count table, not both
                 save_diagnostic(results_path("qinj", args.scan_output), "qinj", qinj_results)
 
             # Uncomment once you're done running charge injection on this selection,
