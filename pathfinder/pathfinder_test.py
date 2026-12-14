@@ -883,6 +883,43 @@ def results_path(kind, override=None):
     return (RESULTS_ROOT if RESULTS_ROOT is not None else Path("diagnostic_results")) / kind
 
 
+RUN_DIGITS = 4
+
+
+def new_cosmic_run_folder(base):
+    """Create base/run_<NNNN>_<UTC time>/ for the next run number and return (number, folder).
+
+    The last number is kept in base/last_run_number, so a number is never used twice even when run
+    folders are moved away. The highest run_<NNNN>_* folder still in base is also checked, so a lost or
+    stale counter file cannot make the number go backwards. Failed and aborted runs keep their number.
+    """
+    from datetime import datetime, timezone
+    base = Path(base)
+    base.mkdir(parents=True, exist_ok=True)
+    counter = base / "last_run_number"
+    last = 0
+    if counter.exists():
+        text = counter.read_text(encoding="utf-8").strip()
+        if text.isdigit():
+            last = int(text)
+        else:
+            print(f"[WARNING] {counter} does not hold a run number ({text!r}); using the run folders only", flush=True)
+    for path in base.glob("run_*"):
+        match = re.match(r"run_(\d+)_", path.name)
+        if match and path.is_dir():
+            last = max(last, int(match.group(1)))
+    number = last + 1
+    while True:
+        folder = base / f"run_{number:0{RUN_DIGITS}d}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+        try:
+            folder.mkdir()
+            break
+        except FileExistsError:
+            number += 1
+    counter.write_text(f"{number}\n", encoding="utf-8")
+    return number, folder
+
+
 def save_diagnostic(folder, name, report):
     from datetime import datetime, timezone
     folder = Path(folder)
@@ -1054,7 +1091,7 @@ def pattern_text(pixels):
     return "\n".join("".join("#" if (r, c) in pixels else "." for c in range(15, -1, -1)) for r in range(15, -1, -1))
 
 
-def run_cosmic_acquisition(rb, mapping, chips, *, duration, chunk_seconds, output_dir, info,
+def run_cosmic_acquisition(rb, mapping, chips, *, duration, chunk_seconds, output_dir, info, run_number,
                            report_interval=10, lock_check_interval=60, read_interval=0.1, max_read_errors=50, read_timeout=10.0, read_budget=1.0,
                            inject_count=0, inject_mode="random", inject_prepare=None, inject_labels=None):
     """Continuous self-triggered acquisition for a cosmic run (no charge injection unless inject_count > 0).
@@ -1064,7 +1101,7 @@ def run_cosmic_acquisition(rb, mapping, chips, *, duration, chunk_seconds, outpu
     before pulse i (the caller switches QInjEn to the i-th pixel pattern). The QInjEn/QSel setup is done by the caller. Scheduled and actual send times go to
     injections.csv (seconds since the start of the acquisition).
 
-    Raw 32-bit FIFO words go to output_dir/file_<n>_CE.dat (little-endian, same layout as the
+    Raw 32-bit FIFO words go to output_dir/run_<NNNN>_file_<n>_PF.dat (little-endian, same layout as the
     notebook), a new file every chunk_seconds. run_info.json records the configuration, the
     start/end time, the words per file and why the run ended; it is rewritten at every file
     change, so a crash still leaves a usable record. Ctrl+C stops cleanly and closes the files.
@@ -1094,7 +1131,7 @@ def run_cosmic_acquisition(rb, mapping, chips, *, duration, chunk_seconds, outpu
 
     utc = lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     files, state = [], {"total_words": 0, "read_errors": 0, "lock_lost_checks": 0, "backlog_rounds": 0}
-    info = dict(info, duration_s=duration, chunk_seconds=chunk_seconds, read_interval_s=read_interval, start_utc=utc(), output_dir=str(output_dir))
+    info = dict(info, run_number=run_number, duration_s=duration, chunk_seconds=chunk_seconds, read_interval_s=read_interval, start_utc=utc(), output_dir=str(output_dir))
     import random
     if inject_count and inject_mode == "pattern":       # evenly spaced, in the middle of each interval
         schedule = [(i + 0.5) * duration / inject_count for i in range(inject_count)]
@@ -1155,7 +1192,7 @@ def run_cosmic_acquisition(rb, mapping, chips, *, duration, chunk_seconds, outpu
     try:
         while time.time() - start < duration:
             if handle is None:
-                path = output_dir / f"file_{len(files)}_CE.dat"
+                path = output_dir / f"run_{run_number:0{RUN_DIGITS}d}_file_{len(files)}_PF.dat"
                 handle = open(path, "wb")
                 file_started = time.time()
                 files.append({"name": path.name, "start_utc": utc(), "words": 0})
@@ -3215,7 +3252,8 @@ def main(args):
             else:
                 announce("11. Data Acquisition", "Use current prepared settings.", "Errors return to debugging; retry resends an injection burst and resets FIFO.")
             if args.stage == "cosmics":
-                cosmic_dir = results_path("cosmics", args.scan_output) / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                run_number, cosmic_dir = new_cosmic_run_folder(results_path("cosmics", args.scan_output))
+                show_status(f"Run {run_number}: {cosmic_dir}", "info")
                 cosmic_info = {"stage": "cosmics", **RUN_RECORD, "etrocs": list(chips), "trigger_etrocs": list(trigger_ids),
                                "trigger_logic": args.trigger_logic, "trigger_bits": args.trigger_bits,
                                "trigger_delay": args.trigger_delay, "l1a_delay": args.l1a_delay, "l1a_table": dict(L1A_TABLE),
@@ -3231,7 +3269,7 @@ def main(args):
                         cosmic_info["injection"]["pixels"] = {name: sorted(pixels) for name, pixels in INJECT_PATTERNS}
                 try:
                     run_cosmic_acquisition(
-                        rb, mapping, chips, duration=args.duration, chunk_seconds=args.chunk_seconds, output_dir=cosmic_dir,
+                        rb, mapping, chips, duration=args.duration, chunk_seconds=args.chunk_seconds, output_dir=cosmic_dir, run_number=run_number,
                         read_interval=args.read_interval, info=cosmic_info, inject_count=args.inject_count,
                         inject_mode=args.inject_mode, inject_prepare=inject_prepare, inject_labels=inject_labels)
                 finally:

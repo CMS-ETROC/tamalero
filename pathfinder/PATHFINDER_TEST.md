@@ -73,7 +73,7 @@ Each stage runs all earlier ones first.
 | `eprx-phase-scan` | `links` plus an lpGBT EPRX phase-select scan on `--scan-selection` (default: `--selection`). The EPRX groups are switched to fixed phase (TRACKMODE 0) for the scan and restored afterwards. |
 | `blnw` | Through the BL/NW baseline / noise-width scan (Step 7); stops after the figures. |
 | `qinj` | Everything: thresholds, self-trigger, QInj preparation, **sends the injection burst**, reads the FIFO, saves results, then masks the links (Step 12). |
-| `cosmics` | Like `qinj`, but the **QInj stage is skipped**: no injection (`QInjEn=0` on every pixel), BL/NW over all 256 pixels per chip (a new scan, or `--blnw-load`), thresholds `DAC = baseline + --offset` (pixels are configured with chip-wide broadcast writes; only `DAC` is written per pixel, then a few pixels are read back), self-trigger, then continuous acquisition for `--duration` seconds. Raw 32-bit FIFO words go to `results/cosmics/<UTC time>/file_<n>_CE.dat`, a new file every `--chunk-seconds`; `run_info.json` in the same folder records the configuration, file list and how the run ended. Ctrl+C stops cleanly. See section 8. |
+| `cosmics` | Like `qinj`, but the **QInj stage is skipped**: no injection (`QInjEn=0` on every pixel), BL/NW over all 256 pixels per chip (a new scan, or `--blnw-load`), thresholds `DAC = baseline + --offset` (pixels are configured with chip-wide broadcast writes; only `DAC` is written per pixel, then a few pixels are read back), self-trigger, then continuous acquisition for `--duration` seconds. Raw 32-bit FIFO words go to `results/cosmics/run_<NNNN>_<UTC time>/run_<NNNN>_file_<n>_PF.dat`, a new file every `--chunk-seconds`; `run_info.json` in the same folder records the configuration, file list and how the run ended. Ctrl+C stops cleanly. See section 8. |
 
 ## 3. Options
 
@@ -345,7 +345,7 @@ Check:
 - Step 9: `TRIG_ENABLE_MASK` is the board you expect.
 - Step 10 says `SKIPPED (cosmics stage)`.
 - Step 11: a status line every 10 s with `read_errors=0`, `backlog_rounds`, `fifo_full` and `lost_words`. The word count may stay low or 0 without sensors.
-- At the end: `Cosmic run completed`, and the run folder has `file_*_CE.dat` and `run_info.json`.
+- At the end: `Cosmic run completed`, and the run folder has `run_<NNNN>_file_*_PF.dat` and `run_info.json`.
 
 **Real run**
 
@@ -359,12 +359,15 @@ python pathfinder/pathfinder_test.py --stage cosmics --selection 0:all,1:all \
 - `--blnw-load latest` reuses the last BL/NW scan (it must cover all 256 pixels); leave it out to scan again.
 - Stop early with **Ctrl+C**: the files are closed and `run_info.json` says `stopped by user`.
 
-**Where the data is**: `results/cosmics/<UTC time>/`
+**Where the data is**: `results/cosmics/run_<NNNN>_<UTC time>/`, e.g. `run_0008_20261213T101500Z/`
+
+- Every cosmic run gets the next run number (4 digits), printed at the start of Step 11 (`Run 8: ...`). Failed and stopped runs keep their number, and a retry of Step 11 starts a new run.
+- The last number is kept in `results/cosmics/last_run_number` (one number, plain text). The next run uses the larger of this number and the highest `run_<NNNN>_*` folder, plus 1, so moving run folders away never reuses a number. Do not lower it by hand. With `--scan-output` the counter is kept in that folder instead.
 
 | File | Content |
 |---|---|
-| `file_<n>_CE.dat` | raw 32-bit little-endian FIFO words, one file per `--chunk-seconds` |
-| `run_info.json` | note, ETROCs, trigger board and logic, offset, delays, rate, start/end time, words per file, `backlog_rounds`, how the run ended |
+| `run_<NNNN>_file_<n>_PF.dat` | raw 32-bit little-endian FIFO words, one file per `--chunk-seconds` (`PF` = Pathfinder; runs before the run numbers wrote `file_<n>_CE.dat`) |
+| `run_info.json` | run number, note, ETROCs, trigger board and logic, offset, delays, rate, start/end time, words per file, `backlog_rounds`, how the run ended |
 
 **During and after the run**
 
