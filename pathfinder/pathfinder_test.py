@@ -168,7 +168,7 @@ def build_parser():
     parser.add_argument("--scan-selection", type=selection, help="Subset of initialized D/H to phase-scan; defaults to --selection")
     parser.add_argument("--phase-settings", type=json.loads, default={}, help='Explicit fixed phases, e.g. {"D3H1":4}; applied after initialization')
     parser.add_argument("--scan-output", type=Path, default=None)
-    parser.add_argument("--print-records", action="store_true", help="Print full header/data/trailer records grouped by E-link")
+    parser.add_argument("--print-records", action="store_true", help="qinj stage: print full header/data/trailer records grouped by E-link instead of the per-E-link count table (menu 22 asks separately)")
     parser.add_argument("--fifo-reads", type=int, default=3, help="qinj stage: FIFO read passes after one QInj burst; does not send extra injections")
     parser.add_argument("--wrap", action="store_true", help="Let long output lines wrap in the terminal (default: lines are cut at the window edge)")
     parser.add_argument("--step", action="store_true", help="Pause for debugging after each completed hardware step; retry failed steps in the same session")
@@ -233,7 +233,7 @@ def show_run_plan(args):
 
 MENU_GROUPS = (
     ("Links", tuple(range(1, 14))),
-    ("Trigger and Data", tuple(range(14, 23))),   # 21 sets QInj charge/offset, 22 acquires
+    ("Trigger and Data", tuple(range(14, 23)) + (26, 27)),   # 21 sets QInj charge/offset, 22 acquires, 26 sets emptySlotBCID
     ("Monitoring", (23, 24, 25)),
 )
 
@@ -282,12 +282,14 @@ def ask_qinj_settings(qinj_context):
     return new_charge, new_offset
 
 
-def remember_qinj(qinj_context, charge=None, offset=None):
+def remember_qinj(qinj_context, charge=None, offset=None, empty_slot_bcid=None):
     """Keep the new values for this menu and for later menu entries."""
     if charge is not None:
         qinj_context["charge_fc"] = QINJ_LIVE["charge_fc"] = charge
     if offset is not None:
         qinj_context["offset"] = QINJ_LIVE["offset"] = offset
+    if empty_slot_bcid is not None:
+        qinj_context["empty_slot_bcid"] = QINJ_LIVE["empty_slot_bcid"] = empty_slot_bcid
 
 
 def interactive_checks(kcu, rb, *, pathfinder_profile=False, mapping=None, chips=None, ids=None, qinj_context=None, output_dir=None, recovery=False, failed=False, blnw_results=None): 
@@ -314,6 +316,8 @@ def interactive_checks(kcu, rb, *, pathfinder_profile=False, mapping=None, chips
         actions["22"] = ("Charge Injection Acquisition", "WRITE HARDWARE", "Reuse prepared thresholds/self-trigger. Use the current charge and offset (set them with menu 21) and the pulse count from the command line, acquire and save per-link records.")
         actions["18"] = ("Set L1A Delay", "WRITE HARDWARE", "Requires prepared QInj. Show the current pixel L1Adelay of every ETROC, then set and verify it on explicit ETROCs; the values are kept for later scans.")
         actions["21"] = ("Set QInj Charge and Threshold Offset", "WRITE HARDWARE", "Requires prepared QInj. Change the injected charge (QSel) and/or the threshold offset (DAC = baseline + offset) on the scanned pixels and read them back. No injection is sent.")
+        actions["26"] = ("Set emptySlotBCID", "WRITE HARDWARE", "Requires prepared QInj. Write and verify emptySlotBCID (0..4095) on all initialized ETROCs; used by menus 15, 17, 19 and 22. Values above 3563 (e.g. 4095) disable the flashing trigger bit. Cosmics runs are not affected.")
+        actions["27"] = ("Send L1A and Read Back", "WRITE HARDWARE", "Requires prepared QInj. Send plain L1As from the FPGA (no charge injection; self-trigger and TRIG_ENABLE_MASK are left as they are) and count the headers/trailers each ETROC returns. Compare the header count with the number of L1As, at emptySlotBCID 500 and 4095 (menu 26).")
         actions["19"] = ("Scan FC Input Delay", "WRITE HARDWARE", "Scan 00/01/10/11 on one initialized ETROC using QInj; restore original FC bits even on failure.")
     if mapping is not None and rb is not None:
         actions["23"] = ("Read ADC Monitoring", "READ ONLY", "Configure mapped ADC channels, calibrate and read values. Missing daughter boards may show out-of-range readings.")
@@ -336,7 +340,7 @@ def interactive_checks(kcu, rb, *, pathfinder_profile=False, mapping=None, chips
         for key in ("2", "3", "4"):
             actions.pop(key, None)
     if qinj_context is None:
-        for key in ("15", "17", "18", "19", "21", "22"):
+        for key in ("15", "17", "18", "19", "21", "22", "26", "27"):
             actions.pop(key, None)
     while True:
         footer = []
@@ -585,7 +589,7 @@ def interactive_checks(kcu, rb, *, pathfinder_profile=False, mapping=None, chips
                 charge, offset = qinj_context["charge_fc"], qinj_context["offset"]   # change them with menu 21
                 print(f"QInj charge={charge} fC, threshold offset={offset}, pulses={count} (current values; change with menu 21)")
                 reads = int(input("FIFO read passes [3]: ").strip() or "3")
-                records = input("Print complete records by E-link? [y/N]: ").strip().lower() in ("y", "yes")
+                records = (choice == "22")      # 22 follows --print-records; 19 (FC scan) always prints statistics only
                 if count < 1 or reads < 1:
                     raise ValueError("Pulse count and read passes must be positive")
                 def acquire():
@@ -608,6 +612,36 @@ def interactive_checks(kcu, rb, *, pathfinder_profile=False, mapping=None, chips
                     qinj_context["set_charge"](charge)
                     remember_qinj(qinj_context, charge=charge)
                 print(f"QInj settings now: charge={qinj_context['charge_fc']} fC, threshold offset={qinj_context['offset']}. No injection sent.")
+            elif choice == "27":
+                if qinj_context is None or "acquire" not in qinj_context:
+                    print("[SKIPPED] Use --stage qinj --step --interactive to prepare thresholds, self-trigger and QInj first.")
+                    continue
+                n_l1a = int(input("Number of L1As to send [50]: ").strip() or "50")
+                reads = int(input("FIFO read passes [3]: ").strip() or "3")
+                if n_l1a < 1 or reads < 1:
+                    raise ValueError("L1A count and read passes must be positive")
+                print(f"Sending {n_l1a} plain L1As (emptySlotBCID {qinj_context.get('empty_slot_bcid', 500)}); no charge injection, self-trigger unchanged.")
+                with temporary_readout_selection(rb, mapping, list(chips)):
+                    report = qinj_context["acquire"](0, n_l1a, reads, True, pulse="l1a")
+                    save_diagnostic(results_path("qinj", output_dir), "interactive_l1a", report)
+                for n, c in sorted(report["per_elink"].items()):
+                    print(f"E-link {n} ({report['elink_names'].get(n, '?')}): {c['header']} headers / {c['trailer']} trailers for {n_l1a} L1As sent")
+            elif choice == "26":
+                if qinj_context is None or "acquire" not in qinj_context:
+                    print("[SKIPPED] Use --stage qinj --step --interactive to prepare thresholds, self-trigger and QInj first.")
+                    continue
+                current = qinj_context.get("empty_slot_bcid", 500)
+                value = int(input(f"emptySlotBCID 0..4095 (current {current}; >3563 disables the flashing trigger bit) [{current}]: ").strip() or current)
+                if not 0 <= value <= 4095:
+                    raise ValueError("emptySlotBCID must be between 0 and 4095")
+                for identity, etroc in chips.items():
+                    etroc.wr_reg("emptySlotBCID", value)
+                    readback = etroc.rd_reg("emptySlotBCID")
+                    readback = int(readback.value() if hasattr(readback, "value") else readback)
+                    if readback != value:
+                        raise RuntimeError(f"{identity}: emptySlotBCID read back {readback}, wrote {value}")
+                remember_qinj(qinj_context, empty_slot_bcid=value)
+                print(f"emptySlotBCID is now {value} on {len(chips)} ETROCs (read back OK). Kept for menus 15, 17, 19 and 22.")
             elif choice == "14":
                 show_blnw_plots(blnw_results, mapping)
             elif choice == "23":
@@ -1395,7 +1429,7 @@ def workflow_menu(state, args, failed=False):
     context = None
     if "interactive_acquire" in state:
         context = {"pixels": state["blnw_results"]["pixels"], "charge_fc": QINJ_LIVE.get("charge_fc", args.charge_fc),
-                   "offset": QINJ_LIVE.get("offset", args.offset), "qinj_count": args.qinj_count, "l1a_delay": args.l1a_delay, "empty_slot_bcid": args.empty_slot_bcid,
+                   "offset": QINJ_LIVE.get("offset", args.offset), "qinj_count": args.qinj_count, "l1a_delay": args.l1a_delay, "empty_slot_bcid": QINJ_LIVE.get("empty_slot_bcid", args.empty_slot_bcid),
                    "acquire": state["interactive_acquire"], "set_offset": state.get("apply_threshold_offset"),
                    "set_charge": state.get("apply_qinj_charge")}
     print("Use r to retry the failed step; continuing requires a successful check." if failed else "Step complete. Debug now or continue.")
@@ -2761,7 +2795,7 @@ def main(args):
             def run_charge_injection_test(chips, qinj_count=QINJ_COUNT_DEFAULT,
                                            empty_slot_bcid=EMPTY_SLOT_BCID,
                                            report_interval=10, max_iterations=1,
-                                           show_per_elink=True, print_records=False):
+                                           show_per_elink=True, print_records=False, pulse="qinj"):
                 """Self-triggered charge-injection (QInj) readout test.
 
                 Assumes configure_thresholds() and configure_self_trigger() have already
@@ -2812,7 +2846,11 @@ def main(args):
                 last_report_time = time.time()
 
                 rb.kcu.write_node(f"READOUT_BOARD_{rb.rb}.EVENT_CNT_RESET", 0x1)
-                fifo.send_Qinj_only(count=qinj_count)  # one burst, shared by enabled pixels
+                if pulse == "l1a":
+                    for _ in range(qinj_count):      # plain L1As (menu 27): no injection; self-trigger state is NOT changed
+                        fifo.send_l1a()
+                else:
+                    fifo.send_Qinj_only(count=qinj_count)  # one burst, shared by enabled pixels
                 time.sleep(1)
                 event_cnt = rb.kcu.read_node(f"READOUT_BOARD_{rb.rb}.EVENT_CNT").value()
                 show_status(f"Event count in 1 second: {event_cnt}", "info")
@@ -2923,13 +2961,17 @@ def main(args):
                 }
 
 
-            def interactive_acquire(charge, count, reads, records):
+            def interactive_acquire(charge, count, reads, records, pulse="qinj"):
                 current = check_links(rb, mapping, ids)
                 if not all(result["all_locked"] for result in current.values()):
                     raise RuntimeError("Selected links are not locked; use compare/phase diagnostics before QInj")
-                enable_qinj_pixels(chips, blnw_results, charge_fc=charge)
+                if pulse == "qinj":
+                    enable_qinj_pixels(chips, blnw_results, charge_fc=charge)
+                with_records = bool(records and args.print_records)
                 result = run_charge_injection_test(chips, qinj_count=count,
-                                                   max_iterations=reads, print_records=records)
+                                                   max_iterations=reads, print_records=with_records, pulse=pulse,
+                                                   empty_slot_bcid=QINJ_LIVE.get("empty_slot_bcid", EMPTY_SLOT_BCID),
+                                                   show_per_elink=not with_records)   # records or the count table, not both
                 result["settings"] = {"charge_fc": charge, "qinj_count": count, "fifo_reads": reads,
                                       "offset": QINJ_LIVE.get("offset", THRESHOLD_OFFSET)}
                 result.update(RUN_RECORD, blnw_sources=blnw_results.get("sources"))
@@ -3022,7 +3064,8 @@ def main(args):
                             print(f"[WARNING] Could not turn QInjEn off on the corner pixels: {exc}", flush=True)
             else:
                 qinj_results = run_charge_injection_test(chips, qinj_count=QINJ_COUNT_DEFAULT,
-                                                        max_iterations=args.fifo_reads, print_records=args.print_records)
+                                                        max_iterations=args.fifo_reads, print_records=args.print_records,
+                                                        show_per_elink=not args.print_records)   # records or the count table, not both
                 qinj_results.update(RUN_RECORD, blnw_sources=blnw_results.get("sources"))
                 save_diagnostic(results_path("qinj", args.scan_output), "qinj", qinj_results)
 
@@ -3057,7 +3100,7 @@ def main(args):
                 interactive_checks(kcu, rb, pathfinder_profile=Path(MAPPING_PATH).name == "pathfinder_mapping.yaml",
                                        mapping=mapping, chips=chips, ids=ids,
                                        qinj_context={"pixels": blnw_results["pixels"], "charge_fc": QINJ_LIVE.get("charge_fc", args.charge_fc),
-                                                     "offset": QINJ_LIVE.get("offset", args.offset), "qinj_count": args.qinj_count, "l1a_delay": args.l1a_delay, "empty_slot_bcid": args.empty_slot_bcid,
+                                                     "offset": QINJ_LIVE.get("offset", args.offset), "qinj_count": args.qinj_count, "l1a_delay": args.l1a_delay, "empty_slot_bcid": QINJ_LIVE.get("empty_slot_bcid", args.empty_slot_bcid),
                                                      "acquire": interactive_acquire, "set_offset": apply_threshold_offset,
                                                      "set_charge": apply_qinj_charge}, output_dir=args.scan_output, blnw_results=locals().get("blnw_results"))
         except Exception as exc:
