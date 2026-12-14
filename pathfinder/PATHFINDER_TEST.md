@@ -235,7 +235,7 @@ One window for all selected ETROCs. Each page is one daughter card: 2 rows x 4 c
 | n | pixel numbers on the maps on/off (on by default) |
 | q / Esc | close the window; the script continues |
 
-Every baseline map has its own colour scale (baselines differ between chips); noise width uses 0..15. Histograms: baseline 0..1024 in 128 bins of 8 DAC codes, noise width 0..15 in bins of 1. The window uses the mplhep CMS style (default matplotlib style if mplhep is missing). Only the pixels in use are shown (e.g. the 4 corners when a full scan is loaded with `--blnw sample`); failed pixels are white and are not counted in the histograms. Nothing is saved. Over SSH without a display the viewer prints a warning and the run continues.
+With `--setup`, the page title shows the board name (`D0 (DC-07)`) and every panel the hybrid name (`HYB-112`) instead of the slot; a slot without a hybrid name in the setup file keeps its slot (`D0H3`). On an Eliminator page, where every hybrid is on its own card, the panels show board and hybrid (`EL-1 HYB-301`). Without `--setup` only the slots are shown. Every baseline map has its own colour scale (baselines differ between chips); noise width uses 0..15. Histograms: baseline 0..1024 in 128 bins of 8 DAC codes, noise width 0..15 in bins of 1. The window uses the mplhep CMS style (default matplotlib style if mplhep is missing). Only the pixels in use are shown (e.g. the 4 corners when a full scan is loaded with `--blnw sample`); failed pixels are white and are not counted in the histograms. Nothing is saved. Over SSH without a display the viewer prints a warning and the run continues.
 
 ## 6. Interactive menu
 

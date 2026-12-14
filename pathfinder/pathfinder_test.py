@@ -1443,6 +1443,21 @@ def _blnw_viewer(blnw_results, mapping, hep):
     from datetime import datetime
 
     pages = blnw_pages(blnw_results["chip_name"], mapping)
+    names = blnw_results.get("setup") or {}     # slot -> {"board", "hybrid", ...} from --setup; empty without it
+
+    def page_title(title, columns):
+        """Page title, with the board name when every slot on the page has the same one (Pathfinder: one card per page)."""
+        boards = {names.get(slot, {}).get("board") for slot, _ in columns if slot}
+        board = boards.pop() if len(boards) == 1 else None
+        return f"{title} ({board})" if board else title
+
+    def slot_label(slot, columns):
+        """The hybrid name from --setup (HYB-112), else the slot (D0H1). The board is added when the
+        page mixes boards (Eliminator: one hybrid per card)."""
+        info = names.get(slot, {})
+        mixed = len({names.get(s, {}).get("board") for s, _ in columns if s}) > 1
+        board = info.get("board") if mixed else None
+        return " ".join(part for part in (board, info.get("hybrid") or slot) if part)
     if not pages:
         print("[INFO] No BL/NW results to plot.")
         return
@@ -1557,11 +1572,11 @@ def _blnw_viewer(blnw_results, mapping, hep):
                 if identity is None:
                     ax.set_axis_off()
                     if column:
-                        ax.text(0.5, 0.5, f"{column}\nnot selected", transform=ax.transAxes,
+                        ax.text(0.5, 0.5, f"{slot_label(column, columns)}\nnot selected", transform=ax.transAxes,
                                 ha="center", va="center", color="gray", fontsize=12)
                     continue
-                (draw_map if maps else draw_hist)(ax, build_matrix(key, identity), key, f"{identity}  {name}")
-        fig.suptitle(f"BL/NW  -  {title}  -  {'2D maps' if maps else 'Histograms'}  "
+                (draw_map if maps else draw_hist)(ax, build_matrix(key, identity), key, f"{slot_label(identity, columns)}  {name}")
+        fig.suptitle(f"BL/NW  -  {page_title(title, columns)}  -  {'2D maps' if maps else 'Histograms'}  "
                      f"(page {state['page'] + 1}/{len(pages)}, {scan_time})", fontsize=13)
         fig.supxlabel(BLNW_KEYS + (f"        [{state['note']}]" if state["note"] else ""), fontsize=9, color="dimgray")
         fig.canvas.draw_idle()
@@ -2463,6 +2478,7 @@ def main(args):
                     "started_at": newest_loaded,
                     "completed": False,
                     "sources": blnw_sources,
+                    "setup": {i: dict(SETUP_SLOTS[i]) for i in ids if i in SETUP_SLOTS},   # board / hybrid names for the plots
                 }
                 for identity, values in loaded.items():
                     for pixel in scan_pixels:
