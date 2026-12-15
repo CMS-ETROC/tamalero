@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Quick look at a cosmics run folder (written by pathfinder_test.py --stage cosmics).
 
-For every file_*_CE.dat it decodes the ETROC2 words, counts the hits per pixel for every E-link and
+For every run_<NNNN>_file_<n>_PF.dat (older folders: file_<n>_CE.dat) it decodes the ETROC2 words, counts the hits per pixel for every E-link and
 draws 16x16 maps with (15, 15) at the top-left and (0, 0) at the bottom-right (the physical numbering).
 If the run used --inject-mode pattern, it also tells which injection pattern each file looks like
 (and whether a left-right or up-down mirrored pattern fits better).
 
 Run it on the computer where the data are (nothing has to be copied):
 
-    python pathfinder/analyze_cosmics.py results/cosmics/<UTC time>
+    python pathfinder/analyze_cosmics.py results/cosmics/run_<NNNN>_<UTC time>
 
 It writes cosmics_maps.png and cosmics_summary.txt into the run folder. Send those two small files
 (or just paste the summary) instead of the .dat files.
@@ -19,6 +19,7 @@ import argparse
 import ast
 import collections
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -117,9 +118,15 @@ def main():
     args = parser.parse_args()
 
     folder = Path(args.run_folder)
-    files = sorted(folder.glob("file_*_CE.dat"), key=lambda p: int(p.name.split("_")[1]))
+    # run_<NNNN>_file_<n>_PF.dat; file_<n>_CE.dat in folders written before the run numbers
+    numbered = {}
+    for path in folder.glob("*.dat"):
+        match = re.fullmatch(r"(?:run_\d+_)?file_(\d+)_(?:PF|CE)\.dat", path.name)
+        if match:
+            numbered[path] = int(match.group(1))
+    files = sorted(numbered, key=numbered.get)
     if not files:
-        sys.exit(f"No file_*_CE.dat in {folder}")
+        sys.exit(f"No run_*_file_*_PF.dat or file_*_CE.dat in {folder}")
     info = json.loads((folder / "run_info.json").read_text()) if (folder / "run_info.json").exists() else {}
     patterns = load_patterns()
     out = []

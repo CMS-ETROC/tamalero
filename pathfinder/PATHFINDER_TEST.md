@@ -17,16 +17,16 @@ python3 pathfinder/pathfinder_test.py --stage <stage> [options]
 
 Typical runs (D0 H1-H3, 320 Mbps, step-by-step, full records printed).
 
-First run: scan all 256 pixels per chip and save the BL/NW result:
+First run: scan all 256 pixels per chip and save the BL/NW result in the BL/NW database (section 5). `--setup` names the boards and hybrids in the slots:
 
 ```bash
-python pathfinder/pathfinder_test.py --stage qinj --selection '{"0": [1, 2, 3]}' --rate 320 --trigger-delay 471 --step --print-records --blnw all
+python pathfinder/pathfinder_test.py --stage qinj --selection '{"0": [1, 2, 3]}' --rate 320 --trigger-delay 471 --step --print-records --blnw all --setup setup.yaml
 ```
 
-Later runs: load the newest saved full-matrix BL/NW result and skip the scan (nothing new is saved):
+Later runs: load the newest saved full-matrix BL/NW result of every chip and skip the scan (chips without saved data are scanned and saved):
 
 ```bash
-python pathfinder/pathfinder_test.py --stage qinj --selection '{"0": [1, 2, 3]}' --rate 320 --trigger-delay 471 --step --print-records --blnw all --blnw-load latest
+python pathfinder/pathfinder_test.py --stage qinj --selection '{"0": [1, 2, 3]}' --rate 320 --trigger-delay 471 --step --print-records --blnw all --setup setup.yaml --blnw-load latest
 ```
 
 Defaults used above: `--offset 50`, `--qinj 15` (fC), `--qinj-cnt 1`. `--step` already opens the interactive menu after every step.
@@ -73,7 +73,7 @@ Each stage runs all earlier ones first.
 | `eprx-phase-scan` | `links` plus an lpGBT EPRX phase-select scan on `--scan-selection` (default: `--selection`). The EPRX groups are switched to fixed phase (TRACKMODE 0) for the scan and restored afterwards. |
 | `blnw` | Through the BL/NW baseline / noise-width scan (Step 7); stops after the figures. |
 | `qinj` | Everything: thresholds, self-trigger, QInj preparation, **sends the injection burst**, reads the FIFO, saves results, then masks the links (Step 12). |
-| `cosmics` | Like `qinj`, but the **QInj stage is skipped**: no injection (`QInjEn=0` on every pixel), BL/NW over all 256 pixels per chip (a new scan, or `--blnw-load`), thresholds `DAC = baseline + --offset` (pixels are configured with chip-wide broadcast writes; only `DAC` is written per pixel, then a few pixels are read back), self-trigger, then continuous acquisition for `--duration` seconds. Raw 32-bit FIFO words go to `results/cosmics/<UTC time>/file_<n>_CE.dat`, a new file every `--chunk-seconds`; `run_info.json` in the same folder records the configuration, file list and how the run ended. Ctrl+C stops cleanly. See section 8. |
+| `cosmics` | Like `qinj`, but the **QInj stage is skipped**: no injection (`QInjEn=0` on every pixel), BL/NW over all 256 pixels per chip (a new scan, or `--blnw-load`), thresholds `DAC = baseline + --offset` (pixels are configured with chip-wide broadcast writes; only `DAC` is written per pixel, then a few pixels are read back), self-trigger, then continuous acquisition for `--duration` seconds. Raw 32-bit FIFO words go to `results/cosmics/run_<NNNN>_<UTC time>/run_<NNNN>_file_<n>_PF.dat`, a new file every `--chunk-seconds`; `run_info.json` in the same folder records the configuration, file list and how the run ended. Ctrl+C stops cleanly. See section 8. |
 
 ## 3. Options
 
@@ -101,16 +101,20 @@ Each stage runs all earlier ones first.
 | `--scan-selection` | = selection | Subset to scan with `eprx-phase-scan`. |
 | `--phase-settings` | `{}` | Fixed phases applied after initialization, e.g. `'{"D3H1":4}'`. Sets fixed phase mode for the affected groups (see section 7). |
 | `--blnw` / `--pixels` | `sample` | BL/NW coverage: `sample` = 4 pixels/chip (corners), `all` = 256 pixels/chip, `etroc` = the 64 pixels that spell ETROC (rows 1–14); all other pixels get no baseline and stay off. `cosmics` always uses `all`. |
-| `--blnw-load` | off | Skip the BL/NW scan and load saved results: a `.pkl` path or `latest` (section 5). |
+| `--blnw-load` | off | Load saved BL/NW instead of scanning: `latest` (newest completed result per chip in the database), a scan number (`42`) or tag (`20261213T153000Z`), or a `.pkl` path (section 5). |
+| `--blnw-db` | `pathfinder/results/blnw/baseline_history.sqlite` | BL/NW history database. New scans are written to it (with a pickle backup in the same folder); `--blnw-load` reads it. |
+| `--setup` | none | Setup file: board name per daughter card, hybrid name and HV per hybrid, temperature and note (section 5.1). Stored with every new BL/NW scan. |
+| `--blnw-match` | `name` with `--setup`, else `slot` | How `--blnw-load` finds a chip's saved BL/NW: by hybrid name from `--setup`, or by slot (`D0H1`). |
+| `--blnw-missing` | `scan` | `--blnw-load`, chips without a saved result: `scan` = scan only those chips; `stop` = stop at Step 7.1; `slot` = use the newest result of the same slot (may be another chip). |
 | `--no-save` | off | Do not save the BL/NW pickle. |
-| `--plot` (`--plots`) / `--no-plots` (`--no-plot`) | no plots | Show BL/NW figures in the workflow. Menu 14 always works. |
+| `--plot` (`--plots`) / `--no-plots` (`--no-plot`) | no plots | Show the BL/NW viewer (section 5.2) in the workflow (Step 7.2). Menu 14 always works. |
 | `--offset` | `50` | Threshold DAC = baseline + offset. |
 | `--qinj` / `--charge-fc` | `15` | Injected charge in fC (1..32). |
 | `--qinj-cnt` / `--qinj-count` | `1` | Injection pulses per burst. |
 | `--fifo-reads` | `3` | FIFO read passes after one burst (no extra injections). |
 | `--print-records` | off | Also print full header/data/trailer records grouped by E-link. |
 | `--duration` | `43200` | `cosmics` only: acquisition time in seconds (12 h). |
-| `--note` | empty | `cosmics` only: free-text note (HV, temperature, setup) stored in `run_info.json`. |
+| `--note` | empty | Run note (free text). Stored with a new BL/NW scan (after the note of `--setup`), in the QInj JSON and in the cosmics `run_info.json`. HV and temperature go into `--setup`. |
 | `--read-interval` | `0.1` | `cosmics` only: pause in seconds after each FIFO read. |
 | `--chunk-seconds` | `300` | `cosmics` only: start a new data file every N seconds. |
 | `--inject-count` | `0` | `cosmics` only: also send N single charge-injection pulses at random times within `--duration`, on the 4 corner pixels of every ETROC, charge `--charge-fc`. `0` = no injection. Times go to `injections.csv`. |
@@ -121,7 +125,7 @@ Each stage runs all earlier ones first.
 | `--interactive` | off | Open the diagnostic menu after a hardware stage (and at the end). |
 | `--step` | off | Pause after every step with the menu, so you can debug and retry in the same session. |
 
-BL/NW results are saved to `pathfinder/results/blnw/blnw_<timestamp>.pkl`.
+BL/NW results are saved in the database `pathfinder/results/blnw/baseline_history.sqlite` and, as a backup for now, in `blnw_<timestamp>.pkl` in the same folder.
 
 ## 4. Workflow steps
 
@@ -141,8 +145,8 @@ BL/NW results are saved to `pathfinder/results/blnw/blnw_<timestamp>.pkl`.
 | 6 | E-link lock check | Check selected E-link locks before pixel calibration. | On failure use compare, masks, phase scan/apply, then retry this check. |
 | 6.1 | Link diagnostics | Read settings, masks, controllerState and lock status. | Check optical link, rate/merge, ENABLE/INVERT/TERM and masks before scanning phase. |
 | 7 | BL/NW scan settings | Apply pixel coverage and BL/NW save options. | sample scans 4 pixels per chip; all scans 256 pixels per chip. |
-| 7.1 | BL/NW scan | Scan selected pixels using the original notebook sequence. | Follow the progress bar and failure summary; saved results use BLNW_OUTPUT_DIR. |
-| 7.2 | BL/NW figures | Display maps and applicable histograms unless --no-plots is set. | A plot window may block execution; close it to continue. |
+| 7.1 | BL/NW scan | Load saved BL/NW per chip (`--blnw-load`) or scan; new scans are written to the BL/NW database. | Check the source table (which scan each chip comes from) and the progress bar; chips without saved data are scanned. |
+| 7.2 | BL/NW figures | With `--plot`: open the BL/NW viewer (one window, one page per daughter card; section 5.2). | The script waits until the window is closed (q). |
 | 8 | Pixel thresholds | Apply baseline-derived DAC thresholds and activate scanned pixels. | Threshold configuration must complete before acquisition. |
 | 9 | Self-trigger configuration | Apply the selected trigger mask, combination logic and delay. | Inspect mask, lock and FC diagnostic output. |
 | 10 | QInj preparation | Enable injection on calibrated pixels. | No automatic trigger/FC delay tuning is performed. |
@@ -164,20 +168,116 @@ because each step needs the objects created by the earlier ones. `--step` and `-
 In the menu opened at a step: **r** reruns the step, **Enter/c** continues (only once the step passes), **0** exits. Exiting never powers down hardware.
 The menu at the end of the stage has no r / Enter lines.
 
-## 5. Reusing saved BL/NW results
+## 5. BL/NW history database
 
-A full-matrix scan is slow. After the first scan, later runs can load it:
+Every BL/NW scan is written to one SQLite file, `pathfinder/results/blnw/baseline_history.sqlite` (`--blnw-db` for another file), while it runs. Each scan has a number (`scan 42`, unique in this file) and a time tag (`20261213T153000Z`, unique on any machine); both are printed in Step 7.1. Tables:
+
+| Table | One row per | Content |
+|---|---|---|
+| `scans` | scan | number, tag, start/end, status (`running`, `completed`, `failed`, `interrupted`), BL/NW mode, mapping, rate, power mode, KCU, git commit/branch, temperature, note, the setup file and its full text |
+| `scan_chips` | chip of a scan | slot (`D0H1`), board, hybrid, HV, I2C route, E-links, `controllerState`, pixels OK/failed, BL/NW mean and std |
+| `pixels` | pixel | slot, row, col, baseline, noise width, error, time |
+
+Noise width 0 is a result and is stored as 0; a failed pixel has empty (NULL) baseline and noise width and an error text. Ctrl+C during a scan keeps the pixels measured so far and marks the scan `interrupted`. `--no-save` writes neither the database nor the pickle. For now a pickle backup (`blnw_<timestamp>.pkl`) is still written next to the database.
+
+A full-matrix scan is slow. Later runs can load saved results:
 
 ```bash
-python3 pathfinder/pathfinder_test.py --stage qinj --blnw all --blnw-load latest ...
+python3 pathfinder/pathfinder_test.py --stage qinj --blnw all --setup setup.yaml --blnw-load latest ...
 ```
 
-- `latest` picks the newest usable file; unusable files are skipped with a printed reason.
-- A saved result must be **complete**, must cover **all selected ETROCs**, and must cover the requested `--blnw` pixels.
-  A `sample` (4 pixel) file cannot be used for `--blnw all`; an `all` file can serve `--blnw sample` or `--blnw etroc` (only the requested pixels are used).
-- Pixels whose scan failed (baseline `None`) are skipped when thresholds are set.
-- Step 7.2 / menu 14 plots the loaded data; nothing new is saved.
-- Baselines drift with temperature and supply. Rescan after changing the ETROC power supply, slot or conditions.
+- `--blnw-load latest`: for **each chip** the newest **completed** result. Chips may come from different scans (e.g. one chip rescanned later). Running, failed and interrupted scans are never used.
+- `--blnw-load 42` or `--blnw-load 20261213T153000Z`: only that scan. `--blnw-load file.pkl`: a pickle file, as before.
+- Matching (`--blnw-match`): with `--setup` by **hybrid name**, so the baselines follow the chip when a hybrid is moved to another slot; a slot without a hybrid name in the setup file is matched by slot. Without `--setup` by slot, with a warning.
+- A saved result must cover the requested `--blnw` pixels: a `sample` (4 pixel) result cannot serve `--blnw all`; an `all` result can serve `sample` or `etroc` (only the requested pixels are used).
+- Chips without a usable result (`--blnw-missing`): `scan` (default) scans only those chips and saves them as a new scan; `stop` stops at Step 7.1; `slot` takes the newest result of the same slot (warning: may be another chip).
+- Step 7.1 prints where every chip comes from before anything is used. Chips found by hybrid name in their own slot are summarized as one line per scan (consecutive slots joined, e.g. `D0H0..D3H3`); only the chips to look at get a row: moved, matched by slot, slot fallback, or missing (scanned now):
+
+  ```
+  Source                                Age       Chips
+  scan 42 (20261213T101500Z)            3 h       22 chips: D0H0..D4H1, D5H0..D5H3
+  scan 37 (20261209T154210Z)            4 days    1 chip: D4H3
+
+  Chip    Hybrid      Source                              Age       Note
+  D4H2    HYB-118     scan 42 (20261213T101500Z) D2H1     3 h       moved (was in D2H1)
+  D6H0    -           scan 42 (20261213T101500Z)          3 h       no hybrid name: matched by slot
+  D6H1    HYB-140     -> new scan                                   no completed result for hybrid HYB-140 covering 256 pixels
+
+  [SUCCESS] Loaded 25 chips from the database, scanning 1
+  ```
+
+- The QInj JSON and the cosmics `run_info.json` record the source of every chip (`blnw_sources`), the setup and the run note.
+- Pixels whose scan failed are skipped when thresholds are set.
+- Baselines drift with temperature and supply. Rescan after changing the ETROC power supply or the conditions.
+
+### 5.1. Setup file (`--setup`)
+
+What is plugged in and the conditions the script cannot read. Board names are per daughter card, hybrid names and HV per hybrid; all fields are optional, other top-level keys are allowed and stored too.
+
+```yaml
+note: dark box closed
+temperature_c: -25
+daughters:
+  D0:
+    board: DC-07
+    hybrids:
+      H1: {name: HYB-112, hv_v: 150}
+      H2: {name: HYB-087, hv_v: 150}
+      H3: {name: HYB-120, hv_v: 0}     # bare chip, no sensor
+```
+
+Slots must exist in the mapping and a hybrid name may be used only once. Step 2 prints board, hybrid and HV of every selected slot (also in the offline preview), so the file can be checked without hardware.
+
+### 5.2. BL/NW viewer (Step 7.2 / menu 14)
+
+One window for all selected ETROCs. Each page is one daughter card: 2 rows x 4 columns, baseline on top, noise width below, columns H0..H3 in fixed order (a hybrid that is not selected shows `not selected`). With the Eliminator mapping (one hybrid per daughter card) the columns are the selected ETROCs, four per page.
+
+| Key | Action |
+|---|---|
+| ← / → | previous / next daughter card |
+| m | 2D maps |
+| h | 1D histograms (only for `--blnw all` / `etroc`; `sample` has 4 pixels only) |
+| Tab | switch maps / histograms |
+| n | pixel numbers on the maps on/off (on by default) |
+| q / Esc | close the window; the script continues |
+
+With `--setup`, the page title shows the board name (`D0 (DC-07)`) and every panel the hybrid name (`HYB-112`) instead of the slot; a slot without a hybrid name in the setup file keeps its slot (`D0H3`). On an Eliminator page, where every hybrid is on its own card, the panels show board and hybrid (`EL-1 HYB-301`). Without `--setup` only the slots are shown. Every baseline map has its own colour scale (baselines differ between chips); noise width uses 0..15. Histograms: baseline 0..1024 in 128 bins of 8 DAC codes, noise width 0..15 in bins of 1. The window uses the mplhep CMS style (default matplotlib style if mplhep is missing). Only the pixels in use are shown (e.g. the 4 corners when a full scan is loaded with `--blnw sample`); failed pixels are white and are not counted in the histograms. Nothing is saved (use `plot_blnw.py`, section 5.3). Over SSH without a display the viewer prints a warning and the run continues.
+
+### 5.3. BL/NW plots outside the DAQ (`plot_blnw.py`)
+
+The same pages as the viewer, from the history database or a pickle backup, saved as files. No hardware and no `--setup` needed: board and hybrid names are stored with every scan.
+
+```bash
+python3 pathfinder/plot_blnw.py --list                  # newest 20 scans (--list N for more)
+python3 pathfinder/plot_blnw.py                         # the newest scan
+python3 pathfinder/plot_blnw.py 42                      # scan 42, or its tag 20261213T101500Z
+python3 pathfinder/plot_blnw.py 42 --chips D0H1,D0H2    # only these slots
+python3 pathfinder/plot_blnw.py results/blnw/blnw_20261213_101500_123456.pkl
+python3 pathfinder/plot_blnw.py 42 --format pdf         # one PDF with all pages
+python3 pathfinder/plot_blnw.py 42 --show               # the paging viewer instead of files
+```
+
+```
+ scan  tag               status       mode    note                     chips
+   42  20261213T101500Z  completed    all     dark box closed          D0H1=HYB-112 D0H2=HYB-087 D0H3=HYB-120
+   41  20261213T094012Z  interrupted  all                              D0H1=HYB-112 D0H2=HYB-087 D0H3=HYB-120
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `SOURCE` | `latest` | `latest` (newest scan), a scan number, a time tag, or a `.pkl` file |
+| `--db` | `pathfinder/results/blnw/baseline_history.sqlite` | BL/NW history database |
+| `-o DIR` | `plots/` next to the database | Output folder |
+| `--format` | `png` | `png`: one file per page and view, `blnw_scan_0042_<tag>_D0_maps.png`, `..._D0_hists.png`; `pdf`: one file `blnw_scan_0042_<tag>.pdf` (maps pages, then histogram pages) |
+| `--no-numbers` | numbers on | No pixel numbers on the maps |
+| `--dpi` | 150 | PNG resolution |
+| `--mapping` | stored with the scan | Mapping YAML for the page layout (Pathfinder or Eliminator) |
+| `--show` | off | Open the viewer (needs a display) instead of saving |
+
+- Interrupted and failed scans are plotted too (what was measured); the title says `INTERRUPTED` / `FAILED`. `--blnw-load` never uses them.
+- Histograms only for `all` / `etroc` scans, as in the viewer. With `--chips` the file names get the slots (`..._D0H1-D0H2_D0_maps.png`).
+- The footer of every page gives the database, scan, status, mode, start time and note.
+- The database is opened read-only: the script never writes to it, so it is safe to run while the DAQ is scanning, and on a copy or a read-only file.
 
 ## 6. Interactive menu
 
@@ -199,7 +299,7 @@ python3 pathfinder/pathfinder_test.py --stage qinj --blnw all --blnw-load latest
 | 11 | Set Link Rate | WRITE HARDWARE | Set FPGA, lpGBT receiver and ETROC link rate (320/640), then rerun bitslip. EPRX tracking mode is not changed here. Trigger delay may need to be found again. | Prompts for the link rate: 320 or 640. |
 | 12 | Scan EPRX Phase Select | WRITE HARDWARE | Stop acquisition first. Scan selected D/H; restore phases, group modes and readout masks. Shared bitslip may realign other channels. | Prompts for ETROC IDs, e.g. `D3H1, D3H2` (Enter = all initialized). A selection JSON such as `{"3":[1]}` is still accepted. |
 | 13 | Apply EPRX Phase Select | WRITE HARDWARE | Apply explicit phases to selected D/H and retain fixed group mode; restore readout masks afterwards. | Prompts for phases as JSON, e.g. `{"D3H1":4}` (phase 0..14). |
-| 14 | Plot BL/NW Results | READ ONLY | Plot current in-memory maps; full scans also show histograms. Close plot windows to return. | Needs BL/NW results in memory. |
+| 14 | Plot BL/NW Results | READ ONLY | Open the BL/NW viewer on the results in memory (section 5.2). Close the window (q) to return. | Needs BL/NW results in memory. |
 | 15 | Scan Trigger Delay | WRITE HARDWARE | Requires prepared QInj. Scan FPGA delay with fixed pixel L1Adelay; restore FPGA delay and readout masks. |  |
 | 16 | Set Trigger Delay | WRITE HARDWARE | Set and verify FPGA TRIG_DLY_SEL; pixel L1Adelay is unchanged. | Prompts for the FPGA delay (0..511). |
 | 17 | Scan L1A Delay | WRITE HARDWARE | Requires prepared QInj. Like Scan Trigger Delay, but the FPGA `TRIG_DLY_SEL` stays unchanged and the pixel `L1Adelay` is scanned. One line per value (headers / data / trailers), then per ETROC the peak, the half-max window with its width, and the chosen `L1Adelay` (window centre). Previous values are restored afterwards. | Prompts for start/stop `L1Adelay` (default 491..511, inclusive) and whether to apply the table now. Uses `--qinj-cnt`. Saves `pathfinder/results/l1a_delay/l1a_delay_<time>.json`; see section 7.1. |
@@ -265,7 +365,7 @@ Runs the normal start-up (init, links, BL/NW), configures all 256 pixels of ever
 **Before you start**
 
 1. All ETROCs you want to measure lock and send data. Check with `--stage links` first (do not use `--drop-unlocked` for this, it hides the ETROCs that are missing).
-2. Write down the conditions the script cannot read: sensor HV, temperature, orientation. They go into `--note`.
+2. Write down the conditions the script cannot read: sensor HV and temperature go into the `--setup` file (section 5.1), anything else (orientation, ...) into `--note`.
 3. Know the trigger board: `--trigger-selection`, written like `--selection` (`0:0` = D0H0; default: the first selected ETROC).
 
 **Short test run (always do this first)**
@@ -281,7 +381,7 @@ Check:
 - Step 9: `TRIG_ENABLE_MASK` is the board you expect.
 - Step 10 says `SKIPPED (cosmics stage)`.
 - Step 11: a status line every 10 s with `read_errors=0`, `backlog_rounds`, `fifo_full` and `lost_words`. The word count may stay low or 0 without sensors.
-- At the end: `Cosmic run completed`, and the run folder has `file_*_CE.dat` and `run_info.json`.
+- At the end: `Cosmic run completed`, and the run folder has `run_<NNNN>_file_*_PF.dat` and `run_info.json`.
 
 **Real run**
 
@@ -295,12 +395,15 @@ python pathfinder/pathfinder_test.py --stage cosmics --selection 0:all,1:all \
 - `--blnw-load latest` reuses the last BL/NW scan (it must cover all 256 pixels); leave it out to scan again.
 - Stop early with **Ctrl+C**: the files are closed and `run_info.json` says `stopped by user`.
 
-**Where the data is**: `results/cosmics/<UTC time>/`
+**Where the data is**: `results/cosmics/run_<NNNN>_<UTC time>/`, e.g. `run_0008_20261213T101500Z/`
+
+- Every cosmic run gets the next run number (4 digits), printed at the start of Step 11 (`Run 8: ...`). Failed and stopped runs keep their number, and a retry of Step 11 starts a new run.
+- The last number is kept in `results/cosmics/last_run_number` (one number, plain text). The next run uses the larger of this number and the highest `run_<NNNN>_*` folder, plus 1, so moving run folders away never reuses a number. Do not lower it by hand. With `--scan-output` the counter is kept in that folder instead.
 
 | File | Content |
 |---|---|
-| `file_<n>_CE.dat` | raw 32-bit little-endian FIFO words, one file per `--chunk-seconds` |
-| `run_info.json` | note, ETROCs, trigger board and logic, offset, delays, rate, start/end time, words per file, `backlog_rounds`, how the run ended |
+| `run_<NNNN>_file_<n>_PF.dat` | raw 32-bit little-endian FIFO words, one file per `--chunk-seconds` (`PF` = Pathfinder; runs before the run numbers wrote `file_<n>_CE.dat`) |
+| `run_info.json` | run number, note, ETROCs, trigger board and logic, offset, delays, rate, start/end time, words per file, `backlog_rounds`, how the run ended |
 
 **During and after the run**
 
@@ -370,7 +473,7 @@ Power cycling the ETROC supply resets settings such as `fcDataDelayEn` to 0.
 | `controllerState` is not 11 (`ETROC.is_good()` fails) | Check the ETROC supply. Seen once as 7 on one hybrid; cause not understood. |
 | Trigger does not reach all chips | Trigger mask bit = 14 x bank + E-link/2; TRIG E4..E10 are bits 16-19 (`0xF0000`). Check `--trigger-selection`. |
 | "Link lock lost during QInj preparation" | The script refuses to send the burst. Rerun bitslip (menu 7), check links (menu 9), then retry (r). |
-| `--blnw-load`: "No usable saved BL/NW result" | The file is incomplete, was a `sample` scan while `all` is requested, or lacks one of the selected ETROCs. Rescan once without `--blnw-load`. |
+| `--blnw-load`: a chip shows `-> new scan` or the run stops (`--blnw-missing stop`) | No completed result in the database for that hybrid name (or slot) that covers the requested pixels: never scanned, only a `sample` scan while `all` is requested, or the scan was interrupted. Check the hybrid name in `--setup`. With `--blnw-load file.pkl`: the file is incomplete or lacks one of the selected ETROCs. |
 | Cosmic run writes only `file_0`, stays at 0 bytes and does not end | Older versions called `FIFO.read()`, which never returns while data keep arriving. Use the current script: it reads for at most 1 s per round and prints `FIFO not drained`. If that warning appears, find which ETROC/pixel triggers continuously (raise `--offset`, select one ETROC) and check `lost_words`. |
 | KCU does not answer / uhal errors | Check `--ip` (default 192.168.0.10), power and the Ethernet link. |
 | Start over | Press r for the failed step. For a clean start rerun the script from the beginning (exiting does not reset the hardware). |
@@ -379,4 +482,4 @@ Power cycling the ETROC supply resets settings such as `fcDataDelayEn` to 0.
 
 - Menu 22 and `--print-records` print the full header/data/trailer records per E-link (the notebook-style output).
 - Nothing touches hardware unless `--stage` is `motherboard` or later.
-- Output files: BL/NW pickles in `pathfinder/results/blnw/`, diagnostic JSON files in `pathfinder/results/trigger_delay/`, `qinj/`, `fc_delay/`, `phase_scan/` (or `--scan-output` if given).
+- Output files: BL/NW database and pickle backups in `pathfinder/results/blnw/`, diagnostic JSON files in `pathfinder/results/trigger_delay/`, `qinj/`, `fc_delay/`, `phase_scan/` (or `--scan-output` if given).

@@ -34,3 +34,5 @@ ETROC_output
 !address_table/d140783/*
 settings.py
 .Xil/
+*.sqlite
+pathfinder/results/cosmics/last_run_number
