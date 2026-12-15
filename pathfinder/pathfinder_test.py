@@ -168,7 +168,7 @@ def build_parser():
     parser.add_argument("--scan-selection", type=selection, help="Subset of initialized D/H to phase-scan; defaults to --selection")
     parser.add_argument("--phase-settings", type=json.loads, default={}, help='Explicit fixed phases, e.g. {"D3H1":4}; applied after initialization')
     parser.add_argument("--scan-output", type=Path, default=None)
-    parser.add_argument("--print-records", action="store_true", help="qinj stage: print full header/data/trailer records grouped by E-link instead of the per-E-link count table (menu 22 asks separately)")
+    parser.add_argument("--print-records", action="store_true", help="qinj stage: print full header/data/trailer records grouped by E-link instead of the per-E-link count table; menu 22 follows the same option (menu 19 always prints the count table)")
     parser.add_argument("--fifo-reads", type=int, default=3, help="qinj stage: FIFO read passes after one QInj burst; does not send extra injections")
     parser.add_argument("--wrap", action="store_true", help="Let long output lines wrap in the terminal (default: lines are cut at the window edge)")
     parser.add_argument("--step", action="store_true", help="Pause for debugging after each completed hardware step; retry failed steps in the same session")

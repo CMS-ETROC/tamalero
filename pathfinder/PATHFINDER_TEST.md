@@ -112,7 +112,8 @@ Each stage runs all earlier ones first.
 | `--qinj` / `--charge-fc` | `15` | Injected charge in fC (1..32). |
 | `--qinj-cnt` / `--qinj-count` | `1` | Injection pulses per burst. |
 | `--fifo-reads` | `3` | FIFO read passes after one burst (no extra injections). |
-| `--print-records` | off | Also print full header/data/trailer records grouped by E-link. |
+| `--empty-slot-bcid` | `500` | `emptySlotBCID` written to every ETROC for the QInj stage and the delay scans (menus 15, 17, 19, 22, 27); range 0..4095, read back and checked. A value above 3563 (the normal BCID range is 0..3563), e.g. 4095, disables the flashing trigger bit. Menu 26 changes it during the session. Cosmics runs do not write this register. |
+| `--print-records` | off | `qinj` stage and menu 22: print the full header/data/trailer records grouped by E-link instead of the per-E-link count table. Without it only the count table is printed. Menu 19 always prints the count table. |
 | `--duration` | `43200` | `cosmics` only: acquisition time in seconds (12 h). |
 | `--note` | empty | Run note (free text). Stored with a new BL/NW scan (after the note of `--setup`), in the QInj JSON and in the cosmics `run_info.json`. HV and temperature go into `--setup`. |
 | `--read-interval` | `0.1` | `cosmics` only: pause in seconds after each FIFO read. |
@@ -302,18 +303,20 @@ python3 pathfinder/plot_blnw.py 42 --show               # the paging viewer inst
 | 14 | Plot BL/NW Results | READ ONLY | Open the BL/NW viewer on the results in memory (section 5.2). Close the window (q) to return. | Needs BL/NW results in memory. |
 | 15 | Scan Trigger Delay | WRITE HARDWARE | Requires prepared QInj. Scan FPGA delay with fixed pixel L1Adelay; restore FPGA delay and readout masks. |  |
 | 16 | Set Trigger Delay | WRITE HARDWARE | Set and verify FPGA TRIG_DLY_SEL; pixel L1Adelay is unchanged. | Prompts for the FPGA delay (0..511). |
-| 17 | Scan L1A Delay | WRITE HARDWARE | Requires prepared QInj. Like Scan Trigger Delay, but the FPGA `TRIG_DLY_SEL` stays unchanged and the pixel `L1Adelay` is scanned. One line per value (headers / data / trailers), then per ETROC the peak, the half-max window with its width, and the chosen `L1Adelay` (window centre). Previous values are restored afterwards. | Prompts for start/stop `L1Adelay` (default 491..511, inclusive) and whether to apply the table now. Uses `--qinj-cnt`. Saves `pathfinder/results/l1a_delay/l1a_delay_<time>.json`; see section 7.1. |
+| 17 | Scan L1A Delay | WRITE HARDWARE | Requires prepared QInj. Like Scan Trigger Delay, but the FPGA `TRIG_DLY_SEL` stays unchanged and the pixel `L1Adelay` is scanned. One line per value (headers / data / trailers), then per ETROC the peak, the half-max window with its width, and the chosen `L1Adelay` (window centre). Previous values are restored afterwards. | Prompts for start/stop `L1Adelay` (default 491..511, inclusive), the ETROC IDs to scan (e.g. `D0H3` or `D0H1, D0H3`; Enter = all initialized) and whether to apply the table now. Only the chosen ETROCs are scanned and only their table entries are replaced; the others keep their `L1Adelay` and their receivers stay masked during the scan (QInj stays enabled on them, the injection is a broadcast). Uses `--qinj-cnt`. Saves `pathfinder/results/l1a_delay/l1a_delay_<time>.json`; see section 7.1. |
 | 18 | Set L1A Delay | WRITE HARDWARE | Requires prepared QInj. Show the current pixel `L1Adelay` of every ETROC (marked `(table)` if it comes from the table), then set and verify it on explicit ETROCs; the values are kept for later scans. | Prompts for ETROC IDs (Enter = all initialized) and one `L1Adelay` (0..511). Applies to the scanned pixels. |
 | 19 | Scan FC Input Delay | WRITE HARDWARE | Scan 00/01/10/11 on one initialized ETROC using QInj; restore original FC bits even on failure. | Prompts for the target ETROC, e.g. `D5H1`. |
 | 20 | Set FC Input Delay | WRITE HARDWARE | Set and verify fcClkDelayEn/fcDataDelayEn on explicit targets; keep the requested settings. | Shows the current FC delay bits of all initialized ETROCs first, then prompts for ETROC IDs, e.g. `"D0H0", "D0H1"`, and one value: 00, 01 or 10; shows the table again afterwards. |
 | 21 | Set QInj Charge and Threshold Offset | WRITE HARDWARE | Requires prepared QInj. Change the injected charge (QSel) and/or the threshold offset (DAC = baseline + offset) on the scanned pixels and read them back. No injection is sent. |
-| 22 | Charge Injection Acquisition | WRITE HARDWARE | Reuse prepared thresholds/self-trigger. Use the current charge and offset (set them with menu 21) and the pulse count from the command line, acquire and save per-link records. | Uses `--qinj` / `--qinj-cnt`; prompts for FIFO read passes and whether to print full records. |
+| 22 | Charge Injection Acquisition | WRITE HARDWARE | Reuse prepared thresholds/self-trigger. Use the current charge and offset (set them with menu 21) and the pulse count from the command line, acquire and save per-link records. | Uses `--qinj` / `--qinj-cnt` and the current emptySlotBCID; prompts for FIFO read passes. Prints the per-E-link count table, or the full records if the script was started with `--print-records`. |
 | 23 | Read ADC Monitoring | READ ONLY | Configure mapped ADC channels, calibrate and read values. Missing daughter boards may show out-of-range readings. |  |
 | 24 | Check ADC Against Internal References | READ ONLY | Per lpGBT, no external connections: calibration gain/offset, internal supply monitors, driver conversion error, and TRIG hardware-differential vs subtraction. VDDMONENA is switched briefly and restored. |  |
 | 25 | Compare Pixel Settings and BL/NW | READ ONLY | Read back QInjEn/QSel/TDC/readout/DAC/L1Adelay of selected pixels (default: the BL/NW pixels, i.e. the four corners) and show the BL/NW baseline and noise width next to them. Rows that differ from the others or have no baseline are flagged. Use it to compare an ETROC with no data against a working one. |  |
+| 26 | Set emptySlotBCID | WRITE HARDWARE | Requires prepared QInj. Write `emptySlotBCID` (0..4095) to all initialized ETROCs and read it back. The value is kept for menus 15, 17, 19, 22 and 27 until the script exits. Values above 3563 (e.g. 4095) disable the flashing trigger bit. | Prompts for the value (Enter = current). Does not change cosmics runs. |
+| 27 | Send L1A and Read Back | WRITE HARDWARE | Requires prepared QInj. Send plain L1As from the FPGA (no charge injection; `TRIG_ENABLE_MASK` and the self-trigger are left as they are) and count the headers/trailers each ETROC returns. Shows whether the ETROC readout answers L1A, independent of the self-trigger path. | Prompts for the number of L1As (default 50) and FIFO read passes. Prints `E-link N (ETROC): X headers / X trailers for N L1As sent`; with `--print-records` also the records. Saves `interactive_l1a_<time>.json`. Compare the header count with the number sent, e.g. at emptySlotBCID 500 and 4095. |
 
-Menus 15, 17, 18, 19, 21 and 22 appear only after QInj preparation (`--stage qinj`).
-They enable the selected links temporarily, so they also work after Step 12 has masked the links.
+Menus 15, 17, 18, 19, 21, 22, 26 and 27 appear only after QInj preparation (`--stage qinj`).
+They enable the selected links temporarily, so they also work after Step 12 has masked the links. The temporary selection reruns bitslip only if the selected links are not already locked.
 
 ### 6.1. ADC check against internal references (menu 24)
 
@@ -480,6 +483,6 @@ Power cycling the ETROC supply resets settings such as `fcDataDelayEn` to 0.
 
 ## 10. Notes
 
-- Menu 22 and `--print-records` print the full header/data/trailer records per E-link (the notebook-style output).
+- Menu 22 and the `qinj` stage print the full header/data/trailer records per E-link (the notebook-style output) when the script is started with `--print-records`; otherwise they print the per-E-link count table.
 - Nothing touches hardware unless `--stage` is `motherboard` or later.
 - Output files: BL/NW database and pickle backups in `pathfinder/results/blnw/`, diagnostic JSON files in `pathfinder/results/trigger_delay/`, `qinj/`, `fc_delay/`, `phase_scan/` (or `--scan-output` if given).
